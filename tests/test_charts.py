@@ -65,7 +65,24 @@ def test_regression_grid_four_panels_with_own_legends():
     assert len(trend_names) == 4 and all("% / yr" in n for n in trend_names)
     assert sum(1 for tr in fig.data if tr.name == "MA200") == 4  # full-history MA200
     titles = [a.text for a in fig.layout.annotations]
-    assert titles[0].startswith("Period: 10y")
+    assert titles[0].startswith("Period: 5y")
+    assert fig.layout.height == timing_plots.PANEL_HEIGHT * 2
+
+
+@pytest.mark.parametrize(
+    ("periods", "rows", "cols"), [(["1y"], 1, 1), (["10y", "2y", "3mo"], 2, 2)]
+)
+def test_regression_grid_adapts_to_period_count(periods, rows, cols):
+    views = [op.channel_view(prices(), p) for p in periods]
+    fig = timing_plots.plot_regression_channels(views, "Test")
+    assert {tr.legend for tr in fig.data} == {
+        "legend" if i == 0 else f"legend{i + 1}" for i in range(len(periods))
+    }
+    assert fig.layout.height == timing_plots.PANEL_HEIGHT * rows
+    assert ("xaxis2" in fig.layout) is (cols == 2)
+    assert [a.text.split(" ·")[0] for a in fig.layout.annotations] == [
+        f"Period: {p}" for p in periods
+    ]
 
 
 def test_regression_grid_empty():

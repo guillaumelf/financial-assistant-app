@@ -165,6 +165,7 @@ PERIOD_OFFSETS: dict[str, pd.DateOffset] = {
     "10y": pd.DateOffset(years=10),
     "5y": pd.DateOffset(years=5),
     "3y": pd.DateOffset(years=3),
+    "2y": pd.DateOffset(years=2),
     "1y": pd.DateOffset(years=1),
     "6mo": pd.DateOffset(months=6),
     "3mo": pd.DateOffset(months=3),

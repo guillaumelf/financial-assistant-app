@@ -6,6 +6,8 @@ import logging
 
 import streamlit as st
 
+from src.ui import sidebar, tab_opportunity, tab_quadrants, tab_quality
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
@@ -15,21 +17,20 @@ def main() -> None:
         page_icon="📈",
         layout="wide",
     )
+    universe = sidebar.render_sidebar()
+
     st.title("Equity Decision Support & Macro Regimes")
+    st.caption(f"Universe: **{universe.name}** · {len(universe.tickers)} tickers · Yahoo Finance")
 
-    with st.sidebar:
-        st.header("Universe")
-        st.info("Universe selector and Ollama agent — coming in a later phase.")
-
-    tab_quality, tab_opportunity, tab_quadrants = st.tabs(
+    tab_q, tab_o, tab_m = st.tabs(
         ["🏆 Quality Screener", "🎯 Valuation & Timing", "🧭 Macro Quadrants"]
     )
-    with tab_quality:
-        st.info("Quality Stock Screener — coming in a later phase.")
-    with tab_opportunity:
-        st.info("Valuation & Market Timing Screener — coming in a later phase.")
-    with tab_quadrants:
-        st.info("Gave-Darcet Macro Quadrants — coming in a later phase.")
+    with tab_q:
+        tab_quality.render(universe)
+    with tab_o:
+        tab_opportunity.render(universe)
+    with tab_m:
+        tab_quadrants.render()
 
 
 if __name__ == "__main__":

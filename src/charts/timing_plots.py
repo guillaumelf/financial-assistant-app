@@ -8,7 +8,9 @@ from plotly.subplots import make_subplots
 from src.analytics.opportunity import ChannelView
 from src.charts import theme as t
 
-DEFAULT_PERIODS = ("10y", "3y", "1y", "6mo")
+DEFAULT_PERIODS = ("5y", "3y", "1y", "6mo")
+MAX_PANELS = 4
+PANEL_HEIGHT = 380
 
 
 def _band(
@@ -53,21 +55,28 @@ def _band(
 
 
 def plot_regression_channels(views: list[ChannelView], name: str) -> go.Figure:
-    """2x2 grid: Close, MA200, regression trend (CAGR in legend), +/-1 and +/-2 std bands.
+    """Grid of 1-4 panels (2 per row): Close, MA200, regression trend (CAGR in legend),
+    +/-1 and +/-2 std bands.
 
     Each panel has its own legend (top-left of the panel) so the trend CAGR stays next to
     its chart, mirroring the notebook's per-axes legends.
     """
-    views = views[:4]
+    views = views[:MAX_PANELS]
     if not views:
         return t.empty_figure(f"No price history for {name}")
 
     titles = [f"Period: {v.period} · Z-score {v.z_score:+.2f}" for v in views]
+    cols = 1 if len(views) == 1 else 2
+    rows = -(-len(views) // cols)  # ceil
     fig = make_subplots(
-        rows=2, cols=2, subplot_titles=titles, horizontal_spacing=0.07, vertical_spacing=0.14
+        rows=rows,
+        cols=cols,
+        subplot_titles=titles,
+        horizontal_spacing=0.07,
+        vertical_spacing=0.14 if rows > 1 else 0.0,
     )
     for i, view in enumerate(views):
-        row, col = divmod(i, 2)
+        row, col = divmod(i, cols)
         row, col = row + 1, col + 1
         legend = "legend" if i == 0 else f"legend{i + 1}"
         frame = view.frame
@@ -128,7 +137,8 @@ def plot_regression_channels(views: list[ChannelView], name: str) -> go.Figure:
             col=col,
         )
 
-    t.base_layout(fig, f"Multi-Period Analysis (Channel & MA200): {name}", height=760)
+    height = PANEL_HEIGHT * rows
+    t.base_layout(fig, f"Multi-Period Analysis (Channel & MA200): {name}", height=height)
     fig.update_layout(margin={"t": 90})
     # Place each panel's legend in its own top-left corner.
     for i in range(len(views)):
