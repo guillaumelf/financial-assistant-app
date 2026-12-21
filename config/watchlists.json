@@ -1,0 +1,71 @@
+{
+  "personal_watchlist": {
+    "description": "Default personal watchlist ported from finance.ipynb (US / Asia / Europe).",
+    "tickers": {
+      "MSFT": "Microsoft",
+      "AAPL": "Apple",
+      "NVDA": "Nvidia",
+      "GOOGL": "Alphabet A",
+      "AMZN": "Amazon",
+      "META": "Meta",
+      "AVGO": "Broadcom",
+      "AMAT": "Applied Materials",
+      "CEG": "Constellation Energy",
+      "GEV": "GE Vernova",
+      "VRT": "Vertiv Holdings",
+      "BE": "Bloom Energy",
+      "BLK": "BlackRock",
+      "WMT": "Walmart",
+      "ISRG": "Intuitive Surgical",
+      "TSM": "TSMC",
+      "HY9H.F": "SK Hynix",
+      "MELI": "Mercado Libre",
+      "BKNG": "Booking",
+      "AMD": "AMD",
+      "UBER": "Uber",
+      "ORCL": "Oracle",
+      "MU": "Micron",
+      "V": "Visa",
+      "MA": "Mastercard",
+      "ETN": "Eaton",
+      "TSLA": "Tesla",
+      "SPCX": "SpaceX",
+      "MSCI": "MSCI",
+      "SPGI": "S&P Global",
+      "AI.PA": "Air Liquide",
+      "CS.PA": "AXA",
+      "SU.PA": "Schneider Electric",
+      "LR.PA": "Legrand",
+      "ASML.AS": "ASML",
+      "SAP.DE": "SAP",
+      "AMUN.PA": "Amundi"
+    }
+  },
+  "sp100_fallback": {
+    "description": "Fallback snapshot of S&P 100 constituents, used only if Wikipedia scraping fails.",
+    "tickers": [
+      "AAPL", "ABBV", "ABT", "ACN", "ADBE", "AIG", "AMD", "AMGN", "AMT", "AMZN",
+      "AVGO", "AXP", "BA", "BAC", "BK", "BKNG", "BLK", "BMY", "BRK-B", "C",
+      "CAT", "CHTR", "CL", "CMCSA", "COF", "COP", "COST", "CRM", "CSCO", "CVS",
+      "CVX", "DE", "DHR", "DIS", "DUK", "EMR", "F", "FDX", "GD", "GE",
+      "GILD", "GM", "GOOG", "GOOGL", "GS", "HD", "HON", "IBM", "INTC", "INTU",
+      "ISRG", "JNJ", "JPM", "KO", "LIN", "LLY", "LMT", "LOW", "MA", "MCD",
+      "MDLZ", "MDT", "MET", "META", "MMM", "MO", "MRK", "MS", "MSFT", "NEE",
+      "NFLX", "NKE", "NOW", "NVDA", "ORCL", "PEP", "PFE", "PG", "PLTR", "PM",
+      "PYPL", "QCOM", "RTX", "SBUX", "SCHW", "SO", "SPG", "T", "TGT", "TMO",
+      "TMUS", "TSLA", "TXN", "UBER", "UNH", "UNP", "UPS", "USB", "V", "VZ",
+      "WFC", "WMT", "XOM"
+    ]
+  },
+  "eurostoxx50_fallback": {
+    "description": "Fallback snapshot of Euro Stoxx 50 constituents (Yahoo suffixes), used only if Wikipedia scraping fails.",
+    "tickers": [
+      "ADS.DE", "ADYEN.AS", "AD.AS", "AI.PA", "AIR.PA", "ALV.DE", "ABI.BR", "ARGX.BR", "ASML.AS", "CS.PA",
+      "BAS.DE", "BAYN.DE", "BBVA.MC", "SAN.MC", "BMW.DE", "BNP.PA", "BN.PA", "DB1.DE", "DBK.DE", "DHL.DE",
+      "DTE.DE", "EL.PA", "ENEL.MI", "ENI.MI", "ENR.DE", "RACE.MI", "IBE.MC", "IFX.DE", "INGA.AS", "ISP.MI",
+      "ITX.MC", "MBG.DE", "MC.PA", "MUV2.DE", "NDA-FI.HE", "OR.PA", "PRX.AS", "RHM.DE", "RMS.PA", "SAF.PA",
+      "SAN.PA", "SAP.DE", "SGO.PA", "SIE.DE", "STLAM.MI", "SU.PA", "TTE.PA", "UCG.MI", "VOW3.DE", "WKL.AS",
+      "DG.PA"
+    ]
+  }
+}

@@ -1,0 +1,169 @@
+# CLAUDE.md — Equity Decision Support & Macro Regime App
+
+## Project Overview
+This project industrializes an exploratory Jupyter Notebook (`finance.ipynb`) into a clean, modular, production-ready **Streamlit** web application for equity decision support.
+All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**. The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
+
+The project environment, dependencies, and command execution are managed strictly with **`uv`** (`pyproject.toml` + `uv.lock`). Do not use raw `pip`, `venv`, or `requirements.txt`.
+
+The application consists of three core analytical views and an interactive, tool-calling **Ollama AI Agent** in the sidebar:
+1. **Quality Stock Screener** (Fundamental scoring, interactive filtering, and fundamental health charts).
+2. **Valuation & Market Timing Screener** (Opportunity Score table and multi-period Linear Regression Channel plots).
+3. **Macro Economic Quadrants** (Charles Gave & Didier Darcet 4-quadrant framework using Yahoo Finance market ratios across selectable regions).
+4. **Sidebar Ollama Agent** (Dynamic local model selection, tool calling to query live ticker/macro data, and context-aware interpretation of current screeners).
+
+---
+
+## Tech Stack & Tooling
+- **Package & Project Manager:** `uv` (Astral) — all dependencies declared in `pyproject.toml`, locked in `uv.lock`, and executed via `uv run`
+- **Language:** Python 3.11+ (pinned in `.python-version`)
+- **Frontend:** Streamlit (wide layout, English UI, `st.tabs` or `st.navigation`)
+- **Data & Quant:** `yfinance`, `pandas`, `numpy`, `scikit-learn` (`LinearRegression`), `lxml`, `requests` (for index constituent scraping)
+- **Visualization:** `plotly` (preferred for responsive interactive charts in Streamlit; maintain visual parity with `finance.ipynb` color schemes and statistical bands)
+- **Local LLM / Agent:** `ollama` official Python SDK (supporting `chat(..., tools=..., stream=True)`) connecting to `http://localhost:11434`
+- **Code Quality & Tests:** `pytest`, `ruff` (linting & formatting), strict type hints (`typing`, `dataclasses`, or `pydantic`)
+
+---
+
+## Target Architecture
+Maintain strict separation between data acquisition, financial calculations, visualization, LLM tool orchestration, and Streamlit UI components:
+
+```text
+.
+├── CLAUDE.md
+├── .python-version
+├── pyproject.toml
+├── uv.lock
+├── app.py                          # Streamlit entrypoint, global config, sidebar (universe + Ollama agent)
+├── config/
+│   ├── watchlists.json             # Custom watchlist (ported from finance.ipynb) + fallback index lists
+│   └── macro_proxies.json          # Yahoo Finance tickers per region for Gave-Darcet quadrants
+├── src/
+│   ├── data/
+│   │   ├── yf_client.py            # Cached yfinance fetchers, batching/retry logic, MultiIndex cleanup
+│   │   ├── universes.py            # Auto-fetchers for S&P 100 & Euro Stoxx 50 + Personal Watchlist
+│   │   └── parsers.py              # Resilient financial statement row extractors
+│   ├── analytics/
+│   │   ├── quality.py              # Quality Score logic + fundamental metrics + user filter engine
+│   │   ├── opportunity.py          # Opportunity Score table logic + linear regression channel math
+│   │   └── macro_quadrants.py      # Gave-Darcet 4-quadrant market-ratio calculations & regime detection
+│   ├── charts/
+│   │   ├── quality_plots.py        # FCF vs Net Income, Historical ROIC, Price vs Net Income
+│   │   ├── timing_plots.py         # Multi-period (10y, 3y, 1y, 6mo) 2x2 Regression Channels + MA200
+│   │   └── quadrant_plots.py       # 2D Gave-Darcet Quadrant scatter/trajectory + ratio trend charts
+│   ├── agent/
+│   │   ├── ollama_client.py        # Model discovery (/api/tags), tool-calling loop, streaming, fallback
+│   │   └── tools.py                # Python tools exposed to the LLM (fetch stock quality, timing, macro)
+│   └── ui/
+│       ├── tab_quality.py          # Tab 1: Quality Screener + interactive filters + drill-down charts
+│       ├── tab_opportunity.py      # Tab 2: Opportunity Screener + Multi-period Regression Channel plot
+│       ├── tab_quadrants.py        # Tab 3: Multi-region Gave-Darcet Macro Quadrants
+│       └── sidebar.py              # Universe selector + interactive Ollama Agent chat
+└── tests/
+    ├── test_quality.py
+    ├── test_opportunity.py
+    └── test_macro_quadrants.py
+```
+
+---
+
+## Stock Universes (Baskets)
+Provide a selector in the sidebar allowing the user to run screeners on:
+1. **Personal Watchlist:** Port the default ~41 US/Asia/Europe tickers from `finance.ipynb` (stored in `config/watchlists.json`) and allow adding/removing custom tickers in the UI.
+2. **S&P 100:** Automatically fetch current constituents (e.g., scraping Wikipedia's S&P 100 table via `requests` with a custom `User-Agent` + `pandas.read_html`, converting `.` to `-` for Yahoo tickers like `BRK-B`).
+3. **Euro Stoxx 50:** Automatically fetch current constituents and map exchange suffixes accurately to Yahoo Finance conventions (`.PA` Paris, `.DE` Xetra, `.AS` Amsterdam, `.MI` Milan, `.MC` Madrid, `.BR` Brussels, `.HE` Helsinki).
+- **Resilience:** Cache constituent lists for 24h (`@st.cache_data(ttl=86400)`) and maintain a local fallback snapshot in `config/watchlists.json` in case scraping fails or Wikipedia markup changes.
+
+---
+
+## Detailed Functional Specifications
+
+### 1. Tab 1 — Quality Stock Screener (`quality.py` & `tab_quality.py`)
+**Scope Note:** Do **NOT** implement the legacy `Swedish Scorecard` from `finance.ipynb`. Keep only the **Quality Score** philosophy, enriched with Net Margin and interactive filtering.
+
+- **Computed Metrics:**
+  - `FCF Margin (%)`: `(Free Cash Flow / Total Revenue) * 100` (fallback: `Operating Cash Flow + Capital Expenditure` when `Free Cash Flow` row is missing).
+  - `Operating Margin (%)`: from `info['operatingMargins']` (with income statement fallback `Operating Income / Total Revenue`).
+  - `Net Margin (%)`: `profitMargins` from `info` (fallback: `Net Income / Total Revenue`).
+  - `Margin Trend`: Latest quarterly operating margin minus mean of previous 3 quarters (percentage points).
+  - `ROIC (%)`: Return on Invested Capital. Guard carefully against near-zero, negative, or missing Invested Capital / financial-sector balance sheets (return `np.nan` instead of distorted outliers).
+  - `Net Debt / EBITDA`: `(Total Debt - Cash & Cash Equivalents) / EBITDA` (negative value = Net Cash position). If `EBITDA` is missing or `<= 0` (common for banks/insurers like AXA or BlackRock), set to `np.nan` rather than dividing by `1`.
+- **Quality Score (0–100):**
+  - Profitability (`ROIC`): `> 25%` (+30), `> 15%` (+20), `> 8%` (+10).
+  - Cash Generation (`FCF Margin`): `> 20%` (+30), `> 10%` (+15).
+  - Moat / Pricing Power (`Operating Margin` & `Net Margin`): `Op Margin > 30%` (+20), `> 15%` (+10) — surface `Net Margin (%)` alongside it in the table and filters.
+  - Balance Sheet (`Net Debt / EBITDA`): `< 0` Net Cash (+20), `< 1.5x` (+10).
+- **Interactive User Filters:**
+  - Provide clean UI sliders / numeric inputs above the table (e.g., *Min Quality Score*, *Min ROIC %*, *Min Net Margin %*, *Min Operating Margin %*, *Min FCF Margin %*, *Max Net Debt / EBITDA*, and a toggle to hide/include tickers with `N/A` debt metrics).
+- **Styled Table & Drill-Down Charts:**
+  - Render the filtered dataframe sorted by `Quality Score` descending with fixed-bound color gradients (`RdYlGn` / `RdYlGn_r`).
+  - When the user selects a ticker from the table, display its fundamental charts:
+    1. **Financial Health:** Annual Free Cash Flow (bars) vs. Net Income (line).
+    2. **ROIC History:** Multi-year chronological ROIC (%) curve.
+    3. **Price vs. Net Income (10y):** Dual-axis price line vs. annual Net Income bars.
+
+### 2. Tab 2 — Undervalued / Market Timing Screener (`opportunity.py` & `tab_opportunity.py`)
+**Scope Note:** Port **only** the `Opportunity Score` screener table (`scan_timing_final` logic) and the **Multi-period Linear Regression Channel plot** (`plot_regression_canal_multi`). Leave `compute_peg_ratio`, `plot_price_vs_intrinsic_value`, and `plot_stock_and_volume` out of scope for now.
+
+- **Screener Table Metrics (`Opportunity Score`):**
+  - **Trend (3y):** Linear regression slope on 3-year daily close prices (`Uptrend 🟢` if slope `>= 0`, `Downtrend 🔴` if slope `< 0`) and annualized regression CAGR (`3y Hist. Growth %`).
+  - **Z-Score (3y):** `(Current Price - Current 3y Regression Value) / Residual StdDev`.
+  - **Upside Potential (%):** Percentage distance from current price to the 5-year regression `+2 std` upper band (`dist_upper_2std`).
+  - **RSI (14d)** and **Sharpe Ratio (3y)** (configurable annualized risk-free rate in UI, default `4.0%`).
+  - **Valuation Multiples:** `PEG Ratio` (from Yahoo `pegRatio`, fallback `1.5` if missing or `> 3`), `Trailing P/E`, `Forward P/E`, `3y Median Hist. P/E`, `5y Median Hist. P/E` (using historical closes divided by current `trailingEps` as in `scan_timing_final`), and `YoY Net Income Growth (%)` (latest quarter YoY with annual fallback).
+  - **Opportunity Score (0–100):** Exact scoring & safety penalty rules from `scan_timing_final` (combining PEG + Z-score bonus, 3y/5y P/E discount, and upside/growth potential; applying multipliers/penalties for bubble P/Es `>= 30` and `> 50`, RSI outside `[30, 70)`, Sharpe `< 0.4`, and `0.2x` penalty on negative 3y trend).
+- **Interactive Visualization:**
+  - On selecting any ticker, render the **2x2 Multi-Period Regression Channel Grid** (`10y`, `3y`, `1y`, `6mo`) showing Close Price, `MA200`, Linear Regression Trendline (with annualized CAGR % in legend), and `+/- 1 std` and `+/- 2 std` deviation bands.
+
+### 3. Tab 3 — Macro Quadrants: Charles Gave & Didier Darcet (`macro_quadrants.py` & `tab_quadrants.py`)
+Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadrant macroeconomic framework, with a **Region Selector** (`United States`, `Eurozone`, `Global`).
+
+- **Theoretical Axes (Market-Implied Ratios):**
+  - **Growth / Energy Efficiency Axis (X-axis):** Equity Index divided by Gold (or Energy/Gold proxy). Rising ratio (above its 7-month / 200-day moving average or positive YoY momentum) signals productive growth; falling ratio signals economic contraction / loss of real purchasing power.
+  - **Inflation / Currency Debasement Axis (Y-axis):** Gold (or Commodity Index) divided by Long-Term Sovereign Bonds (total-return bond ETF proxy). Rising ratio signals inflationary pressure; falling ratio signals disinflation/deflation.
+- **Regional Yahoo Finance Proxies (configurable in `config/macro_proxies.json`):**
+  - *United States:* Equities = `^GSPC` (or `SPY`), Sovereign Bonds = `IEF` / `TLT`, Gold = `GC=F` (or `GLD`), Cyclical/Commodity confirmation = `HG=F` (Copper) / `CL=F` (WTI).
+  - *Eurozone:* Equities = `^STOXX50E` (or `FEZ` / `EZU`), Sovereign Bonds = European Govt Bond ETF available on Yahoo (e.g., `IBGL.L` / `XGLE.DE` with clean fallback), Gold in EUR = `GC=F` adjusted by `EURUSD=X`.
+  - *Global:* Equities = `ACWI` / `URTH`, Bonds = `IGOV` / `TLT`, Gold = `GC=F`.
+- **The 4 Quadrants & Asset Allocation Guidance:**
+  1. **Disinflationary Boom** (Growth `+`, Inflation `-`) -> Structural bull market: Growth & Quality Equities.
+  2. **Inflationary Boom** (Growth `+`, Inflation `+`) -> Cyclical Equities, Value, Commodities, Industrial Producers.
+  3. **Inflationary Bust / Stagflation** (Growth `-`, Inflation `+`) -> Gold, Cash, Short-duration T-Bills, Defensive Energy.
+  4. **Deflationary Bust** (Growth `-`, Inflation `-`) -> Long-Term Sovereign Bonds, Cash, Ultra-Quality Net-Cash Equities.
+- **Visualizations:**
+  - A **2D Quadrant Phase Chart** plotting the last 12–36 months trail (monthly points) with the current month highlighted, clearly showing regime transitions.
+  - Time-series subplots of the two underlying ratios vs. their moving averages, plus a concise summary card stating the **Current Regime** and favored asset classes.
+
+### 4. Sidebar — Interactive Ollama Agent with Tool Calling (`sidebar.py`, `ollama_client.py`, `tools.py`)
+Build a persistent assistant in `st.sidebar`:
+- **Model Selector:** Query `ollama.list()` (or `GET http://localhost:11434/api/tags`) dynamically so the user can pick any locally installed open-source model (e.g., `qwen2.5`, `llama3.1`, `mistral-nemo`). If Ollama is unreachable, show a clean status badge and setup hint without crashing the app.
+- **Tool Calling + Result Interpretation:**
+  - Implement an agentic tool-calling loop using Ollama's `tools` API so the LLM can autonomously invoke Python functions and interpret their outputs in plain English:
+    - `get_current_screener_snapshot(view, top_n, filters)`: Returns the active Quality or Opportunity dataframe summary currently in session state.
+    - `analyze_single_ticker(ticker)`: Computes on-the-fly Quality Score + Opportunity Score + Regression Z-Score for any Yahoo Finance ticker (even outside the current basket).
+    - `get_macro_regime(region)`: Returns the current Gave-Darcet quadrant, ratio slopes, and historical context for a requested region.
+    - `cross_reference_quality_and_value(min_quality, min_opportunity)`: Intersects both screeners to find high-quality stocks trading at an attractive opportunity score, contextualized against the current macro quadrant.
+  - **Graceful Fallback:** If the user selects a local Ollama model that does not support native tool calling (e.g., older models returning an API error on `tools`), automatically fall back to **context-injection mode** (injecting a compact Markdown summary of the active tab's data into the system prompt) and notify the user subtly.
+
+---
+
+## Engineering & Performance Standards
+1. **`uv`-First Workflow:**
+   - Initialize and manage the project strictly via `uv`.
+   - Add runtime dependencies with `uv add <pkg>` and development tools with `uv add --dev pytest ruff`.
+   - Execute all scripts, tests, and linters via `uv run ...` so the locked virtual environment is used consistently.
+2. **No blocking `time.sleep()` in UI threads:** Replace the notebook's `tqdm` + `time.sleep(10)` loop with `@st.cache_data(ttl=3600)`, bounded `ThreadPoolExecutor` concurrency (e.g., `max_workers=5` to respect Yahoo rate limits), retry with exponential backoff, and a clean `st.progress` indicator during cold fetches.
+3. **Strict Data Hygiene:**
+   - Always flatten `pd.MultiIndex` columns returned by `yf.download`.
+   - Do not use bare `except: continue`. Catch specific exceptions, log them, and display a collapsible *"Skipped / Incomplete Tickers"* note if any ticker fails.
+   - Format percentages, ratios, and `N/A` values cleanly in Streamlit (`st.dataframe` with `column_config` or Pandas `Styler`).
+4. **Unit Tests:** Cover edge cases in `tests/` (negative oldest EPS in growth formulas, zero/negative invested capital in ROIC, missing EBITDA, regression channel Z-score math, and quadrant classification logic).
+
+---
+
+## Developer Commands
+- Sync environment & lockfile: `uv sync`
+- Add a dependency: `uv add <package>` (or `uv add --dev <package>`)
+- Launch Streamlit app: `uv run streamlit run app.py`
+- Run test suite: `uv run pytest`
+- Lint & format: `uv run ruff check . && uv run ruff format .`

@@ -1,0 +1,4 @@
+# Personal project: resolve packages from public PyPI only.
+# Removes the globally configured private index (UV_INDEX) inside this directory.
+[env]
+UV_INDEX = false

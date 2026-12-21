@@ -1,0 +1,59 @@
+{
+  "_comment": "Gave-Darcet quadrant proxies (finance.ipynb method). X (growth) = Equities / Oil, Y (inflation) = Gold / Bonds, both measured as % deviation from a 7-year moving average. Each role lists candidate Yahoo tickers in priority order; the first one with enough history AND whose Yahoo quote currency equals the region's `currency` is used. No FX conversion: every ticker of a region must be quoted in the same currency (candidates in another currency are rejected).",
+  "moving_average_years": 7,
+  "trading_days_per_year": 252,
+  "regions": {
+    "United States": {
+      "description": "US market, all proxies quoted in USD.",
+      "currency": "USD",
+      "proxies": {
+        "Equities": ["SPY", "^GSPC"],
+        "Oil": ["USO", "CL=F"],
+        "Gold": ["GLD", "GC=F"],
+        "Bonds": ["IEF", "TLT"]
+      }
+    },
+    "Eurozone": {
+      "description": "Eurozone market, all proxies quoted in EUR (Xetra / Borsa Italiana listings).",
+      "currency": "EUR",
+      "proxies": {
+        "Equities": ["EXW1.DE", "^STOXX50E"],
+        "Oil": ["CRUD.MI", "BRNT.MI"],
+        "Gold": ["4GLD.DE", "PHAU.MI"],
+        "Bonds": ["XGLE.DE", "IBGL.AS"]
+      }
+    },
+    "Global": {
+      "description": "Global market (MSCI ACWI / World), all proxies quoted in USD.",
+      "currency": "USD",
+      "proxies": {
+        "Equities": ["ACWI", "URTH"],
+        "Oil": ["USO", "CL=F"],
+        "Gold": ["GLD", "GC=F"],
+        "Bonds": ["IGOV", "TLT"]
+      }
+    }
+  },
+  "quadrants": {
+    "Disinflationary Boom": {
+      "growth": "+",
+      "inflation": "-",
+      "favored_assets": ["Growth & Quality Equities", "Technology"]
+    },
+    "Inflationary Boom": {
+      "growth": "+",
+      "inflation": "+",
+      "favored_assets": ["Cyclical Equities", "Value", "Commodities", "Industrial Producers"]
+    },
+    "Inflationary Bust": {
+      "growth": "-",
+      "inflation": "+",
+      "favored_assets": ["Gold", "Cash", "Short-duration T-Bills", "Defensive Energy"]
+    },
+    "Deflationary Bust": {
+      "growth": "-",
+      "inflation": "-",
+      "favored_assets": ["Long-Term Sovereign Bonds", "Cash", "Ultra-Quality Net-Cash Equities"]
+    }
+  }
+}
