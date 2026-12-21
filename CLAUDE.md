@@ -10,7 +10,7 @@ The application consists of three core analytical views and an interactive, tool
 1. **Quality Stock Screener** (Fundamental scoring, interactive filtering, and fundamental health charts).
 2. **Valuation & Market Timing Screener** (Opportunity Score table and multi-period Linear Regression Channel plots).
 3. **Macro Economic Quadrants** (Charles Gave & Didier Darcet 4-quadrant framework using Yahoo Finance market ratios across selectable regions).
-4. **Sidebar Ollama Agent** (Dynamic local model selection, tool calling to query live ticker/macro data, web research through an MCP web-search server, and context-aware interpretation of current screeners).
+4. **Sidebar AI Agent** (OpenRouter cloud models by default with automatic fallback to local Ollama, dynamic model selection, tool calling to query live ticker/macro data, web research through an MCP web-search server, and context-aware interpretation of current screeners).
 
 ---
 
@@ -20,7 +20,8 @@ The application consists of three core analytical views and an interactive, tool
 - **Frontend:** Streamlit (wide layout, English UI, `st.tabs` or `st.navigation`)
 - **Data & Quant:** `yfinance`, `pandas`, `numpy`, `scikit-learn` (`LinearRegression`), `lxml`, `requests` (for index constituent scraping)
 - **Visualization:** `plotly` (preferred for responsive interactive charts in Streamlit; maintain visual parity with `finance.ipynb` color schemes and statistical bands)
-- **Local LLM / Agent:** `ollama` official Python SDK (supporting `chat(..., tools=..., stream=True)`) connecting to `http://localhost:11434`
+- **Cloud LLM (default):** OpenRouter through the `openai` SDK (OpenAI-compatible API, `base_url=https://openrouter.ai/api/v1`), API key from `OPENROUTER_API_KEY` (environment, git-ignored local dotenv file loaded with `python-dotenv`, or Streamlit secrets). Default model: best free tool-calling model, configured in `config/llm_providers.json`
+- **Local LLM / Agent (fallback):** `ollama` official Python SDK (supporting `chat(..., tools=..., stream=True)`) connecting to `http://localhost:11434`
 - **MCP (Model Context Protocol):** official `mcp` Python SDK (stdio client); default web-search server `duckduckgo-mcp-server` (no API key), installed as a project dependency
 - **Code Quality & Tests:** `pytest`, `ruff` (linting & formatting), strict type hints (`typing`, `dataclasses`, or `pydantic`)
 
@@ -39,7 +40,8 @@ Maintain strict separation between data acquisition, financial calculations, vis
 ├── config/
 │   ├── watchlists.json             # Custom watchlist (ported from finance.ipynb) + fallback index lists
 │   ├── macro_proxies.json          # Yahoo Finance tickers per region for Gave-Darcet quadrants
-│   └── mcp_servers.json            # MCP servers exposed to the agent (DuckDuckGo web search by default)
+│   ├── mcp_servers.json            # MCP servers exposed to the agent (DuckDuckGo web search by default)
+│   └── llm_providers.json          # Default provider, OpenRouter default/fallback models, limits
 ├── src/
 │   ├── data/
 │   │   ├── yf_client.py            # Cached yfinance fetchers, batching/retry logic, MultiIndex cleanup
@@ -55,6 +57,8 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   │   └── quadrant_plots.py       # 2D Gave-Darcet Quadrant scatter/trajectory + ratio trend charts
 │   ├── agent/
 │   │   ├── ollama_client.py        # Model discovery (/api/tags), tool-calling loop, streaming, fallback
+│   │   ├── openrouter_client.py    # OpenRouter client exposed through the Ollama chat interface, error kinds
+│   │   ├── memory.py               # Context-window budget + running summary of older chat messages
 │   │   ├── mcp_client.py           # MCP stdio client: discovers server tools, converts & executes them
 │   │   ├── prompts.py              # System prompts (tool mode / context-injection mode)
 │   │   └── tools.py                # Python tools exposed to the LLM (quality, timing, macro, news, performance)
@@ -140,8 +144,11 @@ Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadra
   - A **2D Quadrant Phase Chart** plotting the last 12–36 months trail (monthly points) with the current month highlighted, clearly showing regime transitions.
   - Time-series subplots of the two underlying ratios vs. their moving averages, plus a concise summary card stating the **Current Regime** and favored asset classes.
 
-### 4. Sidebar — Interactive Ollama Agent with Tool Calling (`sidebar.py`, `ollama_client.py`, `tools.py`)
+### 4. Sidebar — Interactive AI Agent with Tool Calling (`sidebar.py`, `ollama_client.py`, `openrouter_client.py`, `tools.py`)
 Build a persistent assistant in `st.sidebar`:
+- **Provider Selector:** `Auto` (default: OpenRouter, then local Ollama), `OpenRouter` only, or `Ollama` only. In `Auto`, fail over to the selected local model when OpenRouter reports exhausted credits/free quota (402/429), a rejected key (401/403), an overloaded/degraded upstream provider (including the generic 400 "Provider returned error" returned after OpenRouter's own fallbacks) or a network failure; notify the user and show a badge with the model that actually answered. OpenRouter-side fallback models (`models` array, max 3) are configured in `config/llm_providers.json`. Cloud model list: live `GET /api/v1/models`, tool-capable (free only by default), config default first.
+- **Conversation Memory:** budget the history to the active context window; condense older messages into a running summary (cloud model), or drop them in local mode unless the user enables local summarization.
+- **Investor persona:** the system prompt makes the agent a long-term quality/value investor (buy quality businesses at a fair price, hold for the long term), proactive with Yahoo Finance tools, with strict inline source citations.
 - **Model Selector:** Query `ollama.list()` (or `GET http://localhost:11434/api/tags`) dynamically so the user can pick any locally installed open-source model (e.g., `qwen2.5`, `llama3.1`, `mistral-nemo`). If Ollama is unreachable, show a clean status badge and setup hint without crashing the app.
 - **Tool Calling + Result Interpretation:**
   - Implement an agentic tool-calling loop using Ollama's `tools` API so the LLM can autonomously invoke Python functions and interpret their outputs in plain English:

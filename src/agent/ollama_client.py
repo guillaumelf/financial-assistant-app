@@ -18,6 +18,8 @@ from typing import Any, Protocol
 import httpx
 import ollama
 
+from src.agent.openrouter_client import ProviderError
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
@@ -130,14 +132,24 @@ class AgentError:
     message: str
 
 
-AgentEvent = TextDelta | ToolCallStarted | ToolCallFinished | ModeFallback | AgentError
+@dataclass(frozen=True)
+class ProviderSwitched:
+    reason: str
+    target: str
+
+
+AgentEvent = (
+    TextDelta | ToolCallStarted | ToolCallFinished | ModeFallback | ProviderSwitched | AgentError
+)
 
 
 class ChatClient(Protocol):
     def chat(self, *args: Any, **kwargs: Any) -> Any: ...
 
 
-def is_tools_unsupported(exc: ollama.ResponseError) -> bool:
+def is_tools_unsupported(exc: Exception) -> bool:
+    if isinstance(exc, ProviderError):
+        return exc.kind == "tools_unsupported"
     text = str(exc).lower()
     return "does not support tools" in text or ("tool" in text and "not support" in text)
 
@@ -149,6 +161,18 @@ def _is_error_result(text: str) -> bool:
 # ---------------------------------------------------------------------------
 # Agent loop
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FallbackTarget:
+    """Local model used when the cloud provider fails (credits, quota, key, network)."""
+
+    client: ChatClient
+    model: str
+    label: str
+    use_tools: bool = True
+    supports_thinking: bool = False
+    num_ctx: int = DEFAULT_NUM_CTX
 
 
 @dataclass
@@ -164,6 +188,21 @@ class AgentRunner:
     num_ctx: int = DEFAULT_NUM_CTX
     max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS
     temperature: float = DEFAULT_TEMPERATURE
+    label: str = ""
+    fallback: FallbackTarget | None = None
+    served_by: str = field(default="", init=False)
+    switched: bool = field(default=False, init=False)
+
+    def _activate_fallback(self) -> None:
+        fb = self.fallback
+        assert fb is not None
+        self.client, self.model, self.label = fb.client, fb.model, fb.label
+        self.use_tools, self.supports_thinking, self.num_ctx = (
+            fb.use_tools,
+            fb.supports_thinking,
+            fb.num_ctx,
+        )
+        self.switched = True
 
     def _chat_kwargs(self, tools: list[dict[str, Any]] | None) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
@@ -183,6 +222,7 @@ class AgentRunner:
         """Stream one model turn; the generator's return value is ``(content, tool_calls)``."""
         content, calls = "", []
         for chunk in self.client.chat(messages=messages, **self._chat_kwargs(tools)):
+            self.served_by = getattr(chunk, "model", "") or self.model
             message = chunk.message
             if message.content:
                 content += message.content
@@ -199,6 +239,8 @@ class AgentRunner:
             yield AgentError(f"Ollama error: {exc.error}")
         except _CONNECTION_ERRORS as exc:
             yield AgentError(f"Lost connection to Ollama: {exc}")
+        except ProviderError as exc:
+            yield AgentError(f"{exc.user_message}: {str(exc)[:200]}")
 
     def _run(self, history: list[dict[str, str]]) -> Iterator[AgentEvent]:
         tool_mode = self.use_tools and bool(self.tools)
@@ -211,13 +253,27 @@ class AgentRunner:
             tools = self.tools if tool_mode and round_ < self.max_tool_rounds else None
             try:
                 content, calls = yield from self._stream(messages, tools)
-            except ollama.ResponseError as exc:
-                if not (tools and is_tools_unsupported(exc)):
+            except (ollama.ResponseError, ProviderError) as exc:
+                if tools and is_tools_unsupported(exc):
+                    yield ModeFallback(f"{self.model} does not support tool calling")
+                    tool_mode = False
+                    messages[0] = {"role": "system", "content": self.context_prompt_factory()}
+                    content, calls = yield from self._stream(messages, None)
+                elif (
+                    isinstance(exc, ProviderError)
+                    and exc.can_failover
+                    and self.fallback is not None
+                    and not self.switched
+                ):
+                    yield ProviderSwitched(exc.user_message, self.fallback.label)
+                    self._activate_fallback()
+                    tool_mode = self.use_tools and bool(self.tools)
+                    if not tool_mode:
+                        messages[0] = {"role": "system", "content": self.context_prompt_factory()}
+                    tools = self.tools if tool_mode and round_ < self.max_tool_rounds else None
+                    content, calls = yield from self._stream(messages, tools)
+                else:
                     raise
-                yield ModeFallback(f"{self.model} does not support tool calling")
-                tool_mode = False
-                messages[0] = {"role": "system", "content": self.context_prompt_factory()}
-                content, calls = yield from self._stream(messages, None)
 
             messages.append({"role": "assistant", "content": content, "tool_calls": calls})
             if not calls:

@@ -1,4 +1,4 @@
-"""Sidebar: universe selector, personal watchlist editor, cache control and Ollama agent.
+"""Sidebar: universe selector, watchlist editor, cache control and the AI agent.
 
 The agent panel is rendered *after* the tabs (see ``app.py``) so that it reads the freshly
 computed screener tables and a long agent turn never delays the main views.
@@ -18,15 +18,25 @@ from src.agent.ollama_client import (
     DEFAULT_NUM_CTX,
     AgentError,
     AgentRunner,
+    FallbackTarget,
     ModeFallback,
     ModelInfo,
     OllamaUnavailableError,
+    ProviderSwitched,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
     default_model_index,
     list_models,
     make_client,
+)
+from src.agent.openrouter_client import (
+    CloudModel,
+    OpenRouterChatClient,
+    ProviderError,
+    fetch_models,
+    get_api_key,
+    load_provider_config,
 )
 from src.agent.prompts import context_system_prompt, tool_system_prompt
 from src.agent.tools import AgentContext, Toolbox
@@ -45,6 +55,8 @@ from src.ui.common import (
 STATE_AGENT_MESSAGES = "agent_messages"
 STATE_AGENT_MEMORY = "agent_memory"  # ConversationMemory (running summary of old messages)
 SUGGESTED_MODEL = "qwen3.5:4b"
+CHAT_HEIGHTS_PX = (300, 400, 500, 650)
+DEFAULT_CHAT_HEIGHT_PX = 400
 STATE_UNIVERSE_CHOICE = "universe_choice"
 STATE_SWITCH_TO_PERSONAL = "switch_to_personal"  # set after an agent watchlist change
 BASKET_HELP = (
@@ -182,13 +194,29 @@ def render_sidebar() -> Universe:
 
 
 # ---------------------------------------------------------------------------
-# Ollama agent panel
+# AI agent panel (OpenRouter by default, local Ollama fallback)
 # ---------------------------------------------------------------------------
+
+PROVIDER_AUTO = "Auto"
+PROVIDER_CLOUD = "OpenRouter"
+PROVIDER_LOCAL = "Ollama"
+PROVIDERS = (PROVIDER_AUTO, PROVIDER_CLOUD, PROVIDER_LOCAL)
+PROVIDER_HELP = (
+    "**Auto**: OpenRouter (fast cloud model) and, if its credits/free quota are exhausted, "
+    "the key is rejected or it is unreachable, your local Ollama model. "
+    "**OpenRouter** / **Ollama**: use only that provider. With OpenRouter, questions, "
+    "screener data and tool results are sent to OpenRouter and the model provider."
+)
 
 
 @st.cache_data(ttl=30, show_spinner=False)
 def _ollama_models(host: str) -> list[ModelInfo]:
     return list_models(make_client(host))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _cloud_models(free_only: bool) -> list[CloudModel]:
+    return fetch_models(free_only)
 
 
 @st.cache_resource(ttl=3600, show_spinner="Starting MCP servers...")
@@ -213,6 +241,8 @@ def _agent_context() -> AgentContext:
 
 def _render_message(message: dict[str, Any]) -> None:
     with st.chat_message(message["role"]):
+        if message.get("provider"):
+            st.caption(message["provider"])
         if message.get("tools"):
             st.caption("🔧 " + " · ".join(message["tools"]))
         if message.get("notice"):
@@ -225,9 +255,16 @@ def _format_call(name: str, args: dict[str, Any]) -> str:
     return f"`{name}({rendered})`"
 
 
+def _served_label(runner: AgentRunner) -> str:
+    label = runner.label
+    if runner.served_by and runner.served_by != runner.model:
+        label += f" (served by {runner.served_by})"  # OpenRouter-side model fallback
+    return label
+
+
 def _run_turn(runner: AgentRunner, history: list[dict[str, str]]) -> dict[str, Any]:
     """Stream one agent answer into an assistant chat bubble and return the stored message."""
-    text, tools_used, notice = "", [], None
+    text, tools_used, notices = "", [], []
     with st.chat_message("assistant"):
         status_slot = st.container()
         placeholder = st.empty()
@@ -249,26 +286,28 @@ def _run_turn(runner: AgentRunner, history: list[dict[str, str]]) -> dict[str, A
                 case ToolCallFinished(name=name, ok=ok, preview=preview):
                     if status is not None:
                         status.caption(("✅ " if ok else "⚠️ ") + preview[:160])
+                case ProviderSwitched(reason=reason, target=target):
+                    notices.append(f"⚠️ {reason}: switched to {target}.")
+                    status_slot.caption(notices[-1])
                 case ModeFallback(reason=reason):
-                    notice = f"ℹ️ {reason}: answered from the screener data only."
-                    status_slot.caption(notice)
+                    notices.append(f"ℹ️ {reason}: answered from the screener data only.")
+                    status_slot.caption(notices[-1])
                 case AgentError(message=message):
                     st.error(message, icon="🚨")
         if status is not None:
             status.update(label=f"Used {len(tools_used)} tool call(s)", state="complete")
         placeholder.markdown(text or "_(no answer)_")
-    return {"role": "assistant", "content": text, "tools": tools_used, "notice": notice}
+    return {
+        "role": "assistant",
+        "content": text,
+        "tools": tools_used,
+        "notice": " ".join(notices) or None,
+        "provider": _served_label(runner),
+    }
 
 
-def _agent_settings() -> tuple[int, int]:
+def _agent_settings(config: dict[str, Any]) -> tuple[int, int, bool]:
     with st.expander("Agent settings"):
-        num_ctx = st.select_slider(
-            "Context window (tokens)",
-            options=[4096, 8192, 16384, 32768],
-            value=DEFAULT_NUM_CTX,
-            key="agent_num_ctx",
-            help="Larger windows use more (V)RAM and are slower on small GPUs.",
-        )
         max_rounds = st.slider(
             "Max tool rounds per question",
             min_value=1,
@@ -276,65 +315,161 @@ def _agent_settings() -> tuple[int, int]:
             value=DEFAULT_MAX_TOOL_ROUNDS,
             key="agent_max_rounds",
         )
+        st.toggle(
+            "OpenRouter: free models only",
+            value=bool(config["openrouter"].get("free_only", True)),
+            key="agent_free_only",
+        )
+        num_ctx = st.select_slider(
+            "Ollama context window (tokens)",
+            options=[4096, 8192, 16384, 32768],
+            value=DEFAULT_NUM_CTX,
+            key="agent_num_ctx",
+            help="Larger windows use more (V)RAM and are slower on small GPUs.",
+        )
+        summarize_local = st.toggle(
+            "Ollama: summarize old messages",
+            value=bool(config.get("ollama", {}).get("summarize_history", False)),
+            key="agent_summarize_local",
+            help="Off: the oldest messages are dropped when the context is full (fast). "
+            "On: the local model condenses them (can take minutes on small GPUs).",
+        )
+        st.select_slider(
+            "Chat height (px)",
+            options=CHAT_HEIGHTS_PX,
+            value=DEFAULT_CHAT_HEIGHT_PX,
+            key="agent_chat_height",
+            help="The conversation scrolls inside this box; the rest of the sidebar stays put.",
+        )
         if st.button("Restart MCP servers", width="stretch"):
             _mcp_toolbox.clear()
-    return int(num_ctx), int(max_rounds)
+    return int(num_ctx), int(max_rounds), bool(summarize_local)
+
+
+def _select_cloud_model(config: dict[str, Any]) -> tuple[str, int]:
+    """Cloud model picker: live tool-capable list, config default first. Returns (id, ctx)."""
+    free_only = bool(st.session_state.get("agent_free_only", config["openrouter"]["free_only"]))
+    try:
+        models = _cloud_models(free_only)
+    except ProviderError:
+        models = []
+    by_id = {m.id: m for m in models}
+    default = config["openrouter"]["default_model"]
+    options = list(dict.fromkeys([default, *by_id]))
+    choice = st.selectbox(
+        "Cloud model (OpenRouter)",
+        options=options,
+        index=0,
+        key="agent_cloud_model",
+        format_func=lambda i: by_id[i].label if i in by_id else i,
+        help="Tool-capable models, newest first. Default: the strongest free model.",
+    )
+    model = by_id.get(choice)
+    return choice, model.context_length if model else 0
+
+
+def _select_local_model(models: list[ModelInfo], label: str) -> ModelInfo:
+    by_name = {m.name: m for m in models}
+    name = st.selectbox(
+        label,
+        options=list(by_name),
+        index=default_model_index(models),
+        format_func=lambda n: by_name[n].label,
+        key="agent_model",
+    )
+    return by_name[name]
+
+
+def _local_models() -> list[ModelInfo] | None:
+    """Installed Ollama models, or ``None`` when Ollama is offline."""
+    try:
+        return _ollama_models(DEFAULT_HOST)
+    except OllamaUnavailableError:
+        return None
+
+
+def _ollama_offline_hint(models: list[ModelInfo] | None) -> None:
+    if models is None:
+        st.error("Ollama is offline", icon="🔌")
+        st.caption(f"Start it with `ollama serve`, then `ollama pull {SUGGESTED_MODEL}`.")
+        if st.button("Retry connection", width="stretch"):
+            _ollama_models.clear()
+            st.rerun()
+    else:
+        st.warning(f"No local chat model. Install one: `ollama pull {SUGGESTED_MODEL}`")
 
 
 def render_agent_panel() -> None:
-    """Ollama model picker, web-search toggle and the chat (rendered at the end of the run)."""
+    """Provider/model pickers, web-search toggle and the chat (rendered at the end of the run)."""
     with st.sidebar:
         st.divider()
         st.header("🤖 AI Agent")
-        try:
-            models = _ollama_models(DEFAULT_HOST)
-        except OllamaUnavailableError:
-            st.error("Ollama is offline", icon="🔌")
-            st.caption(
-                f"Start it with `ollama serve`, then install a model: "
-                f"`ollama pull {SUGGESTED_MODEL}`."
-            )
-            if st.button("Retry connection", width="stretch"):
-                _ollama_models.clear()
-                st.rerun()
-            return
-        if not models:
-            st.warning(f"No local chat model. Install one: `ollama pull {SUGGESTED_MODEL}`")
-            return
-
-        by_name = {m.name: m for m in models}
-        name = st.selectbox(
-            "Model",
-            options=list(by_name),
-            index=default_model_index(models),
-            format_func=lambda n: by_name[n].label,
-            key="agent_model",
+        config = load_provider_config()
+        api_key = get_api_key(config)
+        provider = st.radio(
+            "Provider",
+            PROVIDERS,
+            horizontal=True,
+            key="agent_provider",
+            help=PROVIDER_HELP,
         )
-        model = by_name[name]
+        use_cloud = provider != PROVIDER_LOCAL and bool(api_key)
+        if provider != PROVIDER_LOCAL and not api_key:
+            st.caption(
+                "🔑 No `OPENROUTER_API_KEY` found (environment, `.env` or Streamlit secrets)"
+                + (": using local Ollama." if provider == PROVIDER_AUTO else ".")
+            )
+            if provider == PROVIDER_CLOUD:
+                return
+
+        cloud_id, cloud_ctx = _select_cloud_model(config) if use_cloud else ("", 0)
+        local_models = _local_models() if provider != PROVIDER_CLOUD else []
+        local: ModelInfo | None = None
+        if local_models:
+            label = "Local fallback model (Ollama)" if use_cloud else "Local model (Ollama)"
+            local = _select_local_model(local_models, label)
+        elif not use_cloud:
+            _ollama_offline_hint(local_models)
+            return
+        elif provider == PROVIDER_AUTO:
+            st.caption("💻 Local fallback unavailable (Ollama offline or no model).")
+
+        primary_tools = use_cloud or (local is not None and local.supports_tools)
         web = st.toggle(
             "🌐 Web search (DuckDuckGo)",
             value=True,
             key="agent_web",
-            disabled=not model.supports_tools,
+            disabled=not primary_tools,
             help="Lets the agent search the web and read pages through the MCP server. "
-            "Only queries (company names, tickers, topics) leave your machine.",
+            "Only queries (company names, tickers, topics) are sent to the search engine.",
         )
-        num_ctx, max_rounds = _agent_settings()
+        num_ctx, max_rounds, summarize_local = _agent_settings(config)
 
-        mcp = _mcp_toolbox() if web and model.supports_tools else None
-        if not model.supports_tools:
+        mcp = _mcp_toolbox() if web and primary_tools else None
+        if not primary_tools:
             st.caption("ℹ️ No tool support: context-injection mode (screener data only).")
         elif mcp is not None and mcp.errors:
             st.caption("⚠️ Web search unavailable: " + "; ".join(mcp.errors.values()))
         else:
             st.caption(
-                "🛠️ Tools: screeners, ticker analysis, macro, news, performance"
+                "🛠️ Tools: screeners, ticker analysis, macro, news, performance, watchlist"
                 + (", web search" if mcp is not None and mcp.tools else "")
             )
 
         messages: list[dict[str, Any]] = st.session_state.setdefault(STATE_AGENT_MESSAGES, [])
-        chat = st.container()
+        # Fixed-height, self-scrolling chat box: the sidebar keeps a constant height, so the
+        # Universe section stays visible however long the conversation gets.
+        chat = st.container(
+            height=int(st.session_state.get("agent_chat_height", DEFAULT_CHAT_HEIGHT_PX)),
+            border=True,
+            autoscroll=True,
+        )
         with chat:
+            if not messages:
+                st.caption(
+                    "💬 Ask e.g. *Why has ASML fallen over 3 months?* · *Analyse MSFT* · "
+                    "*Best quality stocks at a fair price?*"
+                )
             for message in messages:
                 _render_message(message)
         prompt = st.chat_input(
@@ -356,30 +491,59 @@ def render_agent_panel() -> None:
         messages.append({"role": "user", "content": prompt})
         ctx = _agent_context()
         toolbox = Toolbox(context=ctx, mcp=mcp if mcp is not None and mcp.tools else None)
-        client = make_client(DEFAULT_HOST)
+        local_client = make_client(DEFAULT_HOST)
+        fallback = None
+        if use_cloud:
+            assert api_key is not None
+            client: Any = OpenRouterChatClient(api_key, config)
+            model_name, label, use_tools, thinking = (
+                cloud_id,
+                f"☁️ OpenRouter · {cloud_id}",
+                True,
+                False,
+            )
+            max_cloud_ctx = int(config["openrouter"].get("max_context_tokens", 32768))
+            ctx_tokens = min(cloud_ctx or max_cloud_ctx, max_cloud_ctx)
+            summarizer = ollama_summarizer(client, cloud_id, ctx_tokens)
+            if provider == PROVIDER_AUTO and local is not None:
+                fallback = FallbackTarget(
+                    client=local_client,
+                    model=local.name,
+                    label=f"💻 Ollama · {local.name}",
+                    use_tools=local.supports_tools,
+                    supports_thinking=local.supports_thinking,
+                    num_ctx=num_ctx,
+                )
+        else:
+            assert local is not None
+            client = local_client
+            model_name, label = local.name, f"💻 Ollama · {local.name}"
+            use_tools, thinking, ctx_tokens = local.supports_tools, local.supports_thinking, num_ctx
+            summarizer = (
+                ollama_summarizer(client, local.name, num_ctx, local.supports_thinking)
+                if summarize_local
+                else None
+            )
         runner = AgentRunner(
             client=client,
-            model=model.name,
+            model=model_name,
             tool_prompt=tool_system_prompt(ctx, toolbox.has_web),
             context_prompt_factory=lambda: context_system_prompt(ctx),
             tools=toolbox.ollama_tools(),
             execute=toolbox.execute,
-            use_tools=model.supports_tools,
-            supports_thinking=model.supports_thinking,
+            use_tools=use_tools,
+            supports_thinking=thinking,
             num_ctx=num_ctx,
             max_tool_rounds=max_rounds,
+            label=label,
+            fallback=fallback,
         )
-        system = runner.tool_prompt if runner.use_tools else runner.context_prompt_factory()
-        budget = history_budget(num_ctx, system, runner.tools if runner.use_tools else [])
+        system = runner.tool_prompt if use_tools else runner.context_prompt_factory()
+        budget = history_budget(ctx_tokens, system, runner.tools if use_tools else [])
         with chat:
             _render_message(messages[-1])
             with st.spinner("Condensing earlier conversation..."):
-                history, memory = fit_history(
-                    messages,
-                    memory,
-                    budget,
-                    ollama_summarizer(client, model.name, num_ctx, model.supports_thinking),
-                )
+                history, memory = fit_history(messages, memory, budget, summarizer)
             st.session_state[STATE_AGENT_MEMORY] = memory
             reply = _run_turn(runner, history)
         if ctx.watchlist_changed:

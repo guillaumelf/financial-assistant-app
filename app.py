@@ -5,9 +5,11 @@ from __future__ import annotations
 import logging
 
 import streamlit as st
+from dotenv import load_dotenv
 
 from src.ui import sidebar, tab_opportunity, tab_quadrants, tab_quality
 
+load_dotenv()  # OPENROUTER_API_KEY etc. from a git-ignored local file, if present
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 

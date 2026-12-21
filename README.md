@@ -5,7 +5,7 @@ Streamlit app for equity decision support, built on Yahoo Finance data:
 - **🏆 Quality Screener** — ROIC, FCF / operating / net margins, margin trend, Net Debt / EBITDA → Quality Score (0–100), filters and fundamental drill-down charts.
 - **🎯 Valuation & Timing** — Opportunity Score (PEG, P/E vs. true historical P/E, regression-channel Z-score, upside, RSI, Sharpe) and multi-period regression channels (default 5y / 3y / 1y / 6mo, configurable).
 - **🧭 Macro Quadrants** — Gave-Darcet 4-quadrant regime (Equities/Oil vs. Gold/Bonds, 7-year moving average) for the United States, Eurozone and Global.
-- **🤖 Sidebar AI agent** — local [Ollama](https://ollama.com) model with tool calling: screener snapshots, single-ticker analysis, macro regime, Yahoo news, price-move diagnosis, web search (DuckDuckGo via MCP), and session-only watchlist changes.
+- **🤖 Sidebar AI agent** — cloud model via [OpenRouter](https://openrouter.ai) (free models by default) with automatic fallback to a local [Ollama](https://ollama.com) model, with tool calling: screener snapshots, single-ticker analysis, macro regime, Yahoo news, price-move diagnosis, web search (DuckDuckGo via MCP), and session-only watchlist changes.
 
 Stock universes: **Personal Watchlist** (editable, saved in `config/user_watchlist.json`), **S&P 100** and **Euro Stoxx 50** (scraped from Wikipedia, with local fallback).
 
@@ -28,7 +28,35 @@ uv run streamlit run app.py     # then open http://localhost:8501
 
 The first load of a universe fetches Yahoo Finance data (~15 s for the watchlist, ~25 s for the S&P 100); results are cached for 1 hour. Use **🔄 Refresh market data** in the sidebar to clear the cache.
 
-## 3. AI agent setup (Ollama)
+## 3. AI agent setup
+
+The sidebar **Provider** selector offers:
+
+| Provider | Behaviour |
+|---|---|
+| **Auto** (default) | OpenRouter first; switches to local Ollama when credits/free quota are exhausted, the key is rejected, free models are overloaded or OpenRouter is unreachable. A badge shows which model answered. |
+| **OpenRouter** | Cloud only. |
+| **Ollama** | Local only (nothing leaves your machine except web-search queries). |
+
+### 3a. OpenRouter (recommended: fast, stronger models)
+
+1. Create an API key at <https://openrouter.ai/keys>.
+2. Put it in a git-ignored `.env` file at the project root (loaded automatically at startup):
+
+   ```bash
+   echo 'OPENROUTER_API_KEY=sk-or-...' >> .env
+   ```
+
+   Alternatives: export `OPENROUTER_API_KEY` in your shell, or add it to `.streamlit/secrets.toml` (also git-ignored).
+
+Defaults live in [`config/llm_providers.json`](config/llm_providers.json):
+
+- **Default model:** `z-ai/glm-5.3:free` (strongest free tool-calling model at the time of writing). OpenRouter-side fallbacks: `nvidia/nemotron-3.5-super-vl:free`, then the `openrouter/free` router (picks any available free model).
+- The sidebar lists the tool-capable models live (free ones only unless you untick *Agent settings → free models only*).
+- Free models are rate-limited and sometimes overloaded; the app then falls back automatically.
+- **Privacy:** with OpenRouter, your questions, the screener data and tool results are sent to OpenRouter and to the model host. Free endpoints may log prompts — check the privacy settings of your OpenRouter account.
+
+### 3b. Ollama (local fallback or local-only mode)
 
 ```bash
 ollama serve                    # if Ollama is not already running as a service
@@ -54,7 +82,9 @@ ollama ps                       # loaded models and GPU/CPU split
 
 Models without tool support still work in **context-injection mode** (they answer from the screener data only, without tools or web search).
 
-Agent settings (sidebar → *Agent settings*): context window (default 8K tokens — larger is slower on small GPUs) and max tool rounds per question.
+Agent settings (sidebar → *Agent settings*): max tool rounds per question, free-models-only filter, Ollama context window (default 8K tokens — larger is slower on small GPUs) and whether the local model summarizes old messages.
+
+**Conversation memory:** the history sent to the model is budgeted to the context window. When it gets too long, older messages are condensed into a running summary (by the cloud model), or simply dropped in local mode — summarizing with a 4B model on a small GPU can take minutes; enable it in the settings if your machine is fast enough.
 
 ### Example questions
 
@@ -99,5 +129,6 @@ Project layout and functional specifications: see [`CLAUDE.md`](CLAUDE.md).
 | `config/user_watchlist.json` | Your saved watchlist (git-ignored, created from the UI) |
 | `config/macro_proxies.json` | Yahoo Finance proxies per region (single currency per region) and quadrant asset guidance |
 | `config/mcp_servers.json` | MCP servers available to the agent |
+| `config/llm_providers.json` | Default provider, OpenRouter default/fallback models, context and reasoning settings |
 
 > Educational decision-support tool — not investment advice. Data: Yahoo Finance via `yfinance`.

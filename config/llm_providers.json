@@ -1,0 +1,20 @@
+{
+  "default_provider": "auto",
+  "openrouter": {
+    "base_url": "https://openrouter.ai/api/v1",
+    "api_key_env": "OPENROUTER_API_KEY",
+    "default_model": "z-ai/glm-5.3:free",
+    "fallback_models": [
+      "nvidia/nemotron-3.5-super-vl:free",
+      "openrouter/free"
+    ],
+    "free_only": true,
+    "max_context_tokens": 32768,
+    "reasoning_effort": "low",
+    "app_title": "Equity Decision Support",
+    "timeout_s": 120
+  },
+  "ollama": {
+    "summarize_history": false
+  }
+}

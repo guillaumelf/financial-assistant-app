@@ -21,6 +21,8 @@ from typing import Any
 import httpx
 import ollama
 
+from src.agent.openrouter_client import ProviderError
+
 logger = logging.getLogger(__name__)
 
 CHARS_PER_TOKEN = 3.5  # conservative for English/French text and JSON
@@ -111,7 +113,7 @@ def fit_history(
         if summarize is not None:
             try:
                 summary = summarize(memory.summary, to_fold).strip()
-            except (ollama.ResponseError, ConnectionError, httpx.HTTPError) as exc:
+            except (ollama.ResponseError, ProviderError, ConnectionError, httpx.HTTPError) as exc:
                 logger.warning("History summarization failed, dropping old messages: %s", exc)
         if not summary:  # fallback: sliding window, keep the previous summary if any
             summary = memory.summary
