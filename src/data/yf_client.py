@@ -232,7 +232,7 @@ def download_closes(tickers: tuple[str, ...], period: str = "max") -> pd.DataFra
 def fetch_quote_currency(ticker: str) -> str | None:
     """ISO currency in which Yahoo quotes the ticker (e.g. ``"USD"``, ``"EUR"``)."""
     try:
-        currency = with_retry(lambda: yf.Ticker(ticker).fast_info.get("currency"))
+        currency = fetch_info(ticker).get("currency")
     except TICKER_ERRORS as exc:
         logger.warning("Could not read quote currency for %s: %s", ticker, exc)
         return None
