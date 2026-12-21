@@ -32,6 +32,9 @@ def main() -> None:
     with tab_m:
         tab_quadrants.render()
 
+    # Rendered last so the agent reads fresh screener tables and never blocks the tabs.
+    sidebar.render_agent_panel()
+
 
 if __name__ == "__main__":
     main()

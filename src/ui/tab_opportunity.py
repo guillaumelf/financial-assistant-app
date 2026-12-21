@@ -12,6 +12,7 @@ from src.data.universes import Universe
 from src.data.yf_client import TICKER_ERRORS, fetch_price_history
 from src.ui.common import (
     STATE_OPPORTUNITY_TABLE,
+    STATE_RISK_FREE_PCT,
     Gradient,
     incomplete_rows,
     render_skipped,
@@ -117,6 +118,7 @@ def render(universe: Universe) -> None:
         value=4.0,
         step=0.25,
         help="Annualised rate used in the 3y Sharpe ratio.",
+        key=STATE_RISK_FREE_PCT,
     )
 
     batch = run_batch(

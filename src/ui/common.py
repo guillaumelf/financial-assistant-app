@@ -19,6 +19,8 @@ STATE_QUALITY_TABLE = "quality_table"
 STATE_OPPORTUNITY_TABLE = "opportunity_table"
 STATE_MACRO_SUMMARY = "macro_summary"
 STATE_UNIVERSE = "universe"
+STATE_RISK_FREE_PCT = "risk_free_pct"
+STATE_WATCHLIST_OVERRIDE = "session_watchlist_override"  # set by the AI agent
 
 
 # ---------------------------------------------------------------------------

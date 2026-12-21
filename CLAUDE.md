@@ -10,17 +10,18 @@ The application consists of three core analytical views and an interactive, tool
 1. **Quality Stock Screener** (Fundamental scoring, interactive filtering, and fundamental health charts).
 2. **Valuation & Market Timing Screener** (Opportunity Score table and multi-period Linear Regression Channel plots).
 3. **Macro Economic Quadrants** (Charles Gave & Didier Darcet 4-quadrant framework using Yahoo Finance market ratios across selectable regions).
-4. **Sidebar Ollama Agent** (Dynamic local model selection, tool calling to query live ticker/macro data, and context-aware interpretation of current screeners).
+4. **Sidebar Ollama Agent** (Dynamic local model selection, tool calling to query live ticker/macro data, web research through an MCP web-search server, and context-aware interpretation of current screeners).
 
 ---
 
 ## Tech Stack & Tooling
 - **Package & Project Manager:** `uv` (Astral) — all dependencies declared in `pyproject.toml`, locked in `uv.lock`, and executed via `uv run`
-- **Language:** Python 3.11+ (pinned in `.python-version`)
+- **Language:** Python 3.14 (pinned in `.python-version`)
 - **Frontend:** Streamlit (wide layout, English UI, `st.tabs` or `st.navigation`)
 - **Data & Quant:** `yfinance`, `pandas`, `numpy`, `scikit-learn` (`LinearRegression`), `lxml`, `requests` (for index constituent scraping)
 - **Visualization:** `plotly` (preferred for responsive interactive charts in Streamlit; maintain visual parity with `finance.ipynb` color schemes and statistical bands)
 - **Local LLM / Agent:** `ollama` official Python SDK (supporting `chat(..., tools=..., stream=True)`) connecting to `http://localhost:11434`
+- **MCP (Model Context Protocol):** official `mcp` Python SDK (stdio client); default web-search server `duckduckgo-mcp-server` (no API key), installed as a project dependency
 - **Code Quality & Tests:** `pytest`, `ruff` (linting & formatting), strict type hints (`typing`, `dataclasses`, or `pydantic`)
 
 ---
@@ -37,7 +38,8 @@ Maintain strict separation between data acquisition, financial calculations, vis
 ├── app.py                          # Streamlit entrypoint, global config, sidebar (universe + Ollama agent)
 ├── config/
 │   ├── watchlists.json             # Custom watchlist (ported from finance.ipynb) + fallback index lists
-│   └── macro_proxies.json          # Yahoo Finance tickers per region for Gave-Darcet quadrants
+│   ├── macro_proxies.json          # Yahoo Finance tickers per region for Gave-Darcet quadrants
+│   └── mcp_servers.json            # MCP servers exposed to the agent (DuckDuckGo web search by default)
 ├── src/
 │   ├── data/
 │   │   ├── yf_client.py            # Cached yfinance fetchers, batching/retry logic, MultiIndex cleanup
@@ -53,8 +55,11 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   │   └── quadrant_plots.py       # 2D Gave-Darcet Quadrant scatter/trajectory + ratio trend charts
 │   ├── agent/
 │   │   ├── ollama_client.py        # Model discovery (/api/tags), tool-calling loop, streaming, fallback
-│   │   └── tools.py                # Python tools exposed to the LLM (fetch stock quality, timing, macro)
+│   │   ├── mcp_client.py           # MCP stdio client: discovers server tools, converts & executes them
+│   │   ├── prompts.py              # System prompts (tool mode / context-injection mode)
+│   │   └── tools.py                # Python tools exposed to the LLM (quality, timing, macro, news, performance)
 │   └── ui/
+│       ├── common.py               # Shared UI helpers (progress batches, styled tables, stock picker)
 │       ├── tab_quality.py          # Tab 1: Quality Screener + interactive filters + drill-down charts
 │       ├── tab_opportunity.py      # Tab 2: Opportunity Screener + Multi-period Regression Channel plot
 │       ├── tab_quadrants.py        # Tab 3: Multi-region Gave-Darcet Macro Quadrants
@@ -62,7 +67,8 @@ Maintain strict separation between data acquisition, financial calculations, vis
 └── tests/
     ├── test_quality.py
     ├── test_opportunity.py
-    └── test_macro_quadrants.py
+    ├── test_macro_quadrants.py
+    └── test_agent_*.py             # Agent tools, Ollama loop & MCP client (offline fakes)
 ```
 
 ---
@@ -113,7 +119,7 @@ Provide a selector in the sidebar allowing the user to run screeners on:
   - **Valuation Multiples:** `PEG Ratio` (from Yahoo `pegRatio`, fallback `1.5` if missing or `> 3`), `Trailing P/E`, `Forward P/E`, `3y Median Hist. P/E`, `5y Median Hist. P/E` (using historical closes divided by current `trailingEps` as in `scan_timing_final`), and `YoY Net Income Growth (%)` (latest quarter YoY with annual fallback).
   - **Opportunity Score (0–100):** Exact scoring & safety penalty rules from `scan_timing_final` (combining PEG + Z-score bonus, 3y/5y P/E discount, and upside/growth potential; applying multipliers/penalties for bubble P/Es `>= 30` and `> 50`, RSI outside `[30, 70)`, Sharpe `< 0.4`, and `0.2x` penalty on negative 3y trend).
 - **Interactive Visualization:**
-  - On selecting any ticker, render the **2x2 Multi-Period Regression Channel Grid** (`10y`, `3y`, `1y`, `6mo`) showing Close Price, `MA200`, Linear Regression Trendline (with annualized CAGR % in legend), and `+/- 1 std` and `+/- 2 std` deviation bands.
+  - On selecting any ticker, render the **Multi-Period Regression Channel Grid** (default `5y`, `3y`, `1y`, `6mo`; the user can pick 1–4 periods among `10y`…`1mo`) showing Close Price, `MA200`, Linear Regression Trendline (with annualized CAGR % in legend), and `+/- 1 std` and `+/- 2 std` deviation bands.
 
 ### 3. Tab 3 — Macro Quadrants: Charles Gave & Didier Darcet (`macro_quadrants.py` & `tab_quadrants.py`)
 Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadrant macroeconomic framework, with a **Region Selector** (`United States`, `Eurozone`, `Global`).
@@ -143,6 +149,11 @@ Build a persistent assistant in `st.sidebar`:
     - `analyze_single_ticker(ticker)`: Computes on-the-fly Quality Score + Opportunity Score + Regression Z-Score for any Yahoo Finance ticker (even outside the current basket).
     - `get_macro_regime(region)`: Returns the current Gave-Darcet quadrant, ratio slopes, and historical context for a requested region.
     - `cross_reference_quality_and_value(min_quality, min_opportunity)`: Intersects both screeners to find high-quality stocks trading at an attractive opportunity score, contextualized against the current macro quadrant.
+    - `get_ticker_news(ticker, limit)`: Latest Yahoo Finance news headlines for a ticker (title, publisher, date, summary, URL).
+    - `update_session_watchlist(action, tickers)`: Overrides the Personal Watchlist **for the current session only** (`replace` / `add` / `remove` / `reset`, tickers validated on Yahoo). The app then switches to the Personal Watchlist and reloads the screeners; the sidebar offers *Restore* (saved list) and *Save* (persist). A `?` tooltip on the basket selector tells the user about this capability.
+    - `get_price_performance(ticker, period)`: Price move over a period (`1mo`…`10y`): return, high/low, max drawdown, worst/best days (dates to investigate), relative performance vs. a regional benchmark, regression-channel Z-score, distance to MA200 and RSI.
+  - **Web Research via MCP:** The app acts as an **MCP client**. Servers are declared in `config/mcp_servers.json` (command, args, env, allowed tools, fixed arguments, result size cap); their tools are discovered at startup, converted to Ollama tool schemas (namespaced, e.g. `web_search`, `web_fetch_content`) and executed alongside the native tools. Default server: **DuckDuckGo** (`duckduckgo-mcp-server`, no API key) with `search` + `fetch_content`. Typical use case: *"Why has this stock been falling for 3 months?"* → `get_price_performance` → `get_ticker_news` → `web_search` / `web_fetch_content`, citing sources. Web search can be toggled off in the sidebar; only company names, tickers and topics leave the machine. If the MCP server cannot start, the agent keeps working with native tools only.
+  - **Small-model friendliness:** Local models typically run on limited VRAM (4B-class models such as `qwen3.5:4b` / `phi4-mini`): keep the context window configurable (default 8K tokens), cap tool rounds per question, truncate tool outputs, and disable "thinking" mode when the model supports it.
   - **Graceful Fallback:** If the user selects a local Ollama model that does not support native tool calling (e.g., older models returning an API error on `tools`), automatically fall back to **context-injection mode** (injecting a compact Markdown summary of the active tab's data into the system prompt) and notify the user subtly.
 
 ---

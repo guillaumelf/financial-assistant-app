@@ -4,5 +4,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .streamlit/secrets.toml
+.env
+.env.*
 # User-edited watchlist (persisted from the UI)
 config/user_watchlist.json

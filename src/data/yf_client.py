@@ -196,6 +196,39 @@ def fetch_info(ticker: str) -> dict[str, Any]:
     return dict(info)
 
 
+NEWS_TTL_SECONDS = 900
+
+
+def parse_news_item(item: dict[str, Any]) -> dict[str, str] | None:
+    """Flatten one ``yf.Ticker.news`` entry (2025+ ``content`` payload or legacy flat one)."""
+    content = item.get("content") if isinstance(item.get("content"), dict) else item
+    title = (content.get("title") or "").strip()
+    if not title:
+        return None
+    provider = content.get("provider") or {}
+    url_obj = content.get("canonicalUrl") or content.get("clickThroughUrl") or {}
+    published = content.get("pubDate") or content.get("displayTime") or ""
+    if not published and isinstance(item.get("providerPublishTime"), int | float):
+        published = pd.Timestamp(item["providerPublishTime"], unit="s").isoformat()
+    return {
+        "title": title,
+        "publisher": (provider.get("displayName", "") if isinstance(provider, dict) else "")
+        or str(item.get("publisher", "")),
+        "published": str(published),
+        "summary": (content.get("summary") or content.get("description") or "").strip(),
+        "url": (url_obj.get("url", "") if isinstance(url_obj, dict) else "")
+        or str(item.get("link", "")),
+    }
+
+
+@st.cache_data(ttl=NEWS_TTL_SECONDS, show_spinner=False)
+def fetch_news(ticker: str) -> list[dict[str, str]]:
+    """Latest Yahoo Finance headlines for ``ticker``, newest first."""
+    raw = with_retry(lambda: yf.Ticker(ticker).news) or []
+    items = [parsed for item in raw if (parsed := parse_news_item(item)) is not None]
+    return sorted(items, key=lambda n: n["published"], reverse=True)
+
+
 @st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
 def fetch_price_history(ticker: str, period: str = "10y") -> pd.DataFrame:
     """Daily adjusted OHLCV history with a timezone-naive DatetimeIndex."""
