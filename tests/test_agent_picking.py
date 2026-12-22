@@ -167,3 +167,24 @@ def test_update_strategy_filters_universe_and_reset():
         pk.update_stock_picking_strategy(ctx(), top_n=500)
     with pytest.raises(pk.PickingToolError, match="Nothing to change"):
         pk.update_stock_picking_strategy(ctx())
+
+
+def test_valuation_filters_keep_the_manual_mode():
+    from src.agent import picking_tools as pk
+    from src.agent.tools import AgentContext
+    from src.analytics import picking_strategy as ps
+    from src.analytics import stock_picking as sp
+
+    manual = ps.StrategySettings.default(sp.load_config()).with_changes(mode="manual")
+    ctx = AgentContext(picking_settings=manual)
+    out = pk.update_stock_picking_strategy(ctx, max_pe_vs_median=1.0, max_peg="2")
+    assert ctx.picking_override.mode == "manual"
+    assert ctx.picking_override.rule.max_pe_vs_median == 1.0
+    assert ctx.picking_override.rule.max_peg == 2.0
+    assert "P/E vs 5y median <= 1" in out["summary"]
+    try:
+        pk.update_stock_picking_strategy(ctx, max_forward_pe=-5)
+    except pk.PickingToolError as exc:
+        assert "positive" in str(exc)
+    else:
+        raise AssertionError("negative bound accepted")

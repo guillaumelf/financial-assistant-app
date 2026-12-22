@@ -549,7 +549,8 @@ NATIVE_TOOLS: tuple[ToolSpec, ...] = (
         "Change the Stock Picking Quality/Value strategy for this session (unspecified "
         "settings are kept): selection mode, universe ('S&P 100', 'S&P 500', 'Euro Stoxx 50'), "
         "number of buy candidates, minimum Quality Score to buy and keep, entry filters "
-        "(ROIC, earnings growth, margins, net debt / EBITDA), RSI turn-up level, regression "
+        "(ROIC, earnings growth, margins, net debt / EBITDA), valuation filters (P/E vs its "
+        "5-year median, forward P/E, PEG), RSI turn-up level, regression "
         "channel length, monthly deposit; reset=true restores the default. The selection is "
         "point in time (no hindsight). The tab re-runs the backtest after the answer.",
         _schema(
@@ -571,7 +572,16 @@ NATIVE_TOOLS: tuple[ToolSpec, ...] = (
                 "min_net_margin": {"type": "number", "description": "%"},
                 "min_fcf_margin": {"type": "number", "description": "%"},
                 "max_net_debt_ebitda": {"type": "number", "description": "x, e.g. 1.5"},
-                "clear_filters": {"type": "boolean", "description": "Remove all entry filters"},
+                "max_pe_vs_median": {
+                    "type": "number",
+                    "description": "Trailing P/E / its 5-year median, e.g. 1.0",
+                },
+                "max_forward_pe": {"type": "number", "description": "e.g. 25 (today only)"},
+                "max_peg": {"type": "number", "description": "e.g. 2 (today only)"},
+                "clear_filters": {
+                    "type": "boolean",
+                    "description": "Remove all entry and valuation filters",
+                },
                 "rsi_threshold": {"type": "number", "description": "Default 30"},
                 "channel_years": {"type": "number", "description": "1-5, default 3"},
                 "monthly_contribution": {"type": "number", "description": "USD, default 1000"},

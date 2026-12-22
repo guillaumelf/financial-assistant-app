@@ -391,3 +391,55 @@ def test_edgar_history_disk_cache(tmp_path, monkeypatch):
     changed = merge(facts, fact_rows(POOR, 2022, "a3", "2023-02-15"))
     qh.edgar_history("AAA", changed, None, tmp_path)
     assert calls  # new facts: recomputed
+
+
+def test_point_in_time_pe_vs_median_and_valuation_gate():
+    months = pd.date_range("2015-01-31", periods=40, freq="ME")
+    caps = pd.DataFrame({"A": np.r_[np.full(30, 1000.0), np.full(10, 2000.0)]}, index=months)
+    hist = qh.history_frame(  # one annual report a year (older ones go stale)
+        [
+            (pd.Timestamp(f"{y}-03-01"), pd.Timestamp(f"{y - 1}-12-31"), {"net_income": 100.0})
+            for y in range(2014, 2019)
+        ],
+        "SEC EDGAR",
+    )
+    pe, ratio = qh.pe_vs_median(caps, {"A": hist})
+    assert pe["A"].iloc[0] == 10.0
+    assert np.isnan(ratio["A"].iloc[22])  # under 2 years of history: no median
+    assert ratio["A"].iloc[29] == 1.0 and ratio["A"].iloc[-1] == 2.0  # P/E doubled
+    # a month-end value is only used from the next month on
+    cal = pd.bdate_range("2017-06-01", "2017-08-31")
+    daily = qh.monthly_on_calendar(ratio, cal)
+    assert daily.loc["2017-06-30", "A"] == ratio.loc["2017-05-31", "A"]
+    assert daily.loc["2017-07-03", "A"] == ratio.loc["2017-06-30", "A"]
+    # the gate blocks the top-N stock when it is too expensive, never the sell rule
+    hist_ok = qh.history_frame(
+        [(pd.Timestamp("2017-03-01"), pd.Timestamp("2016-12-31"), {"quality_score": 80.0})], "x"
+    )
+    members = pd.DataFrame(True, index=cal, columns=["A"])
+    gate = pd.DataFrame({"A": np.where(cal < pd.Timestamp("2017-07-15"), 0.9, 1.5)}, index=cal)
+    rule = qh.QualityRule(top_n=1, max_pe_vs_median=1.0)
+    buy, sell = qh.eligibility(cal, {"A": hist_ok}, members, rule, gate)
+    assert buy.loc["2017-07-14", "A"] and not buy.loc["2017-07-17", "A"]
+    assert not sell.any().any()
+    buy_free, _ = qh.eligibility(cal, {"A": hist_ok}, members, qh.QualityRule(top_n=1), gate)
+    assert buy_free["A"].all()
+
+
+def test_recommendation_labels():
+    from src.analytics import picking_strategy as ps
+
+    rule = qh.QualityRule()
+    rec = lambda row, r=rule: ps.recommendation(row, r, [1.0, 2.0], 30.0)  # noqa: E731
+    assert rec({"channel_z": -2.4, "rsi": 41}).startswith(ps.REC_BUY)
+    assert "-2 std" in rec({"channel_z": -2.4, "rsi": 41})
+    assert "-1 std" in rec({"channel_z": -1.3, "rsi": 41})
+    assert rec({"channel_z": -1.3, "rsi": 25}).startswith(ps.REC_WAIT)
+    assert rec({"channel_z": 0.4, "rsi": 55}).startswith(ps.REC_ABOVE)
+    cheap = qh.QualityRule(max_pe_vs_median=1.0, max_peg=2.0)
+    row = {"channel_z": -1.5, "rsi": 45, "pe_vs_median": 1.3, "peg": 1.5}
+    assert rec(row, cheap) == f"{ps.REC_EXPENSIVE} (P/E vs 5y median)"
+    assert rec({**row, "pe_vs_median": 0.9}, cheap).startswith(ps.REC_BUY)
+    assert rec({**row, "pe_vs_median": 0.9, "peg": np.nan}, cheap).startswith(ps.REC_NO_DATA)
+    order = [ps.recommendation_rank(x) for x in (ps.REC_BUY, ps.REC_WAIT, ps.REC_EXPENSIVE)]
+    assert order == sorted(order)

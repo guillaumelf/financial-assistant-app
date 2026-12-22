@@ -47,6 +47,25 @@ FILTER_LABELS = {
     "min_fcf_margin": ("Min FCF margin (%)", ""),
     "max_net_debt_ebitda": ("Max net debt / EBITDA (x)", "negative = net cash"),
 }
+VALUATION_LABELS = {
+    "max_pe_vs_median": (
+        "Max P/E vs 5-year median (x)",
+        "e.g. 1.0",
+        "Trailing P/E divided by its median of the last 5 years: 1.0 = not above its usual "
+        "valuation. Point in time in the backtest (S&P 100 / 500 with SEC EDGAR).",
+    ),
+    "max_forward_pe": (
+        "Max forward P/E",
+        "e.g. 25",
+        "Price / next-year analyst EPS estimate (Yahoo). Today's recommendations only: "
+        "estimates have no history, so the backtest ignores it.",
+    ),
+    "max_peg": (
+        "Max PEG",
+        "e.g. 2",
+        "P/E / expected earnings growth (Yahoo). Today's recommendations only (no history).",
+    ),
+}
 MODE_LABELS = {
     "quality_top": "Best quality stocks at each date (no hindsight)",
     "manual": "My own selection",
@@ -227,12 +246,6 @@ def _run(
     return sp.simulate(market, cfg, start, end, tax_rate=tax_rate, buyable=buy, sell=sell)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def _status(settings: ps.StrategySettings, edgar: bool) -> pd.DataFrame:
-    market, _ = _load(_tradable(settings, edgar))
-    return sp.current_status(market, settings.apply(sp.load_config()))
-
-
 # ---------------------------------------------------------------------------
 # Widgets
 # ---------------------------------------------------------------------------
@@ -306,6 +319,18 @@ def _strategy_controls(cfg: sp.PickingConfig) -> None:
                 cols[i % 3].number_input(
                     label, value=None, step=1.0, key=_filter_key(name), placeholder=hint or "none"
                 )
+    with st.expander("Valuation filters (optional)"):
+        cols = st.columns(3)
+        for i, (name, (label, hint, help_)) in enumerate(VALUATION_LABELS.items()):
+            cols[i].number_input(
+                label,
+                value=None,
+                min_value=0.01,
+                step=0.1,
+                key=_filter_key(name),
+                placeholder=hint,
+                help=help_,
+            )
     d1, d2, d3, d4 = st.columns(4)
     d1.number_input(
         "RSI turn-up level",
@@ -492,74 +517,92 @@ def _render_trades(result: sp.PickingResult, names: dict[str, str]) -> None:
         )
 
 
-def _status_columns(cfg: sp.PickingConfig) -> dict:
-    columns = {
-        "channel_z": st.column_config.NumberColumn(
-            "Channel position", format="%+.2f std", help="(close - trend) / residual std"
-        ),
-        "rsi": st.column_config.NumberColumn("RSI 14d", format="%.0f"),
-    }
-    for s in cfg.strategies:
-        columns[f"state_{s.key}"] = st.column_config.TextColumn(
-            f"Status ({s.label})",
-            help=(
-                "🟢 buy at the next close · 🔵 signal in the last "
-                f"{sp.RECENT_SIGNAL_SESSIONS} sessions (already bought) · 🟠 below the band, "
-                "RSI low: a turn-up triggers a buy · 🟡 below the band but the RSI is already "
-                "up: no buy until it dips again · ⚪ inside or above the channel"
-            ),
-        )
-        columns[f"last_{s.key}"] = st.column_config.DateColumn(
-            f"Last signal ({s.label})", format="YYYY-MM-DD"
-        )
-    return columns
+@st.cache_data(ttl=3600, show_spinner=False)
+def _today_status(pool: tuple[tuple[str, str], ...], cfg: sp.PickingConfig) -> pd.DataFrame:
+    market, _ = sp.load_market(cfg, dict(pool))
+    return sp.current_status(market, cfg)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _valuation(settings: ps.StrategySettings, edgar: bool, tickers: tuple[str, ...]):
+    return ps.valuation_today(_plan_for(settings, edgar), list(tickers))
+
+
+REC_COLUMNS = {
+    "name": st.column_config.TextColumn("Company"),
+    "recommendation": st.column_config.TextColumn(
+        "Recommendation",
+        help="🟢 at or below a lower band of the regression channel and the RSI is back above "
+        "the threshold · 🟠 below a band but the RSI is still low (falling knife: wait) · ⚪ "
+        "above the band · 🔴 a valuation filter is exceeded · ⚫ a valuation filter is set but "
+        "the figure is unknown",
+    ),
+    "channel_z": st.column_config.NumberColumn(
+        "Channel position", format="%+.2f std", help="(close - trend) / residual std"
+    ),
+    "rsi": st.column_config.NumberColumn("RSI 14d", format="%.0f"),
+    "pe": st.column_config.NumberColumn("P/E", format="%.1f"),
+    "pe_vs_median": st.column_config.NumberColumn(
+        "P/E vs 5y median", format="%.2fx", help="Trailing P/E / its median of the last 5 years"
+    ),
+    "forward_pe": st.column_config.NumberColumn("Forward P/E", format="%.1f"),
+    "peg": st.column_config.NumberColumn("PEG", format="%.2f"),
+    "quality_score": st.column_config.NumberColumn("Quality Score", format="%.0f"),
+    "roic_pct": st.column_config.NumberColumn("ROIC", format="%.1f%%"),
+    "earnings_growth_pct": st.column_config.NumberColumn("Earnings growth", format="%.1f%%/yr"),
+    "operating_margin_pct": st.column_config.NumberColumn("Op. margin", format="%.1f%%"),
+    "fcf_margin_pct": st.column_config.NumberColumn("FCF margin", format="%.1f%%"),
+    "net_debt_to_ebitda": st.column_config.NumberColumn("Net debt/EBITDA", format="%.1fx"),
+    "fiscal_year_end": st.column_config.DateColumn("Fiscal year", format="YYYY-MM"),
+}
 
 
 def _render_today(
-    settings: ps.StrategySettings, plan: ps.QualityPlan, status: pd.DataFrame, cfg: sp.PickingConfig
+    settings: ps.StrategySettings, plan: ps.QualityPlan, edgar: bool, cfg: sp.PickingConfig
 ) -> None:
     day = _calendar()[-1]
     table = ps.candidates_today(plan, settings, day)
     if settings.mode == "quality_top":
         st.markdown(
-            f"**Buy candidates today** — the top {settings.rule.top_n} "
-            f"{ps.UNIVERSES[settings.universe]} stocks by Quality Score with the latest annual "
-            "reports, and where each stands in its regression channel"
+            f"**Recommendations today** — the top {settings.rule.top_n} "
+            f"{ps.UNIVERSES[settings.universe]} stocks by Quality Score (latest annual reports), "
+            "with where each stands in its regression channel and its valuation"
         )
         table = table[table["candidate"]] if not table.empty else table
     else:
-        st.markdown("**My stocks today** — latest annual Quality Score and channel position")
+        st.markdown("**Recommendations today** — my stocks, channel position and valuation")
     if table.empty:
-        st.info("No stock passes the criteria today.")
+        st.info("No stock passes the quality criteria today.")
         return
-    table = table.join(status.drop(columns=["name", "date"], errors="ignore"), how="left")
-    first = f"state_{cfg.strategies[0].key}" if cfg.strategies else ""
-    if first in table.columns:  # actionable first, then the deepest dips
-        order = {sp.STATE_SIGNAL: 0, sp.STATE_RECENT: 1, sp.STATE_WAITING: 2, sp.STATE_OUT: 4}
-        rank = table[first].map(order).fillna(3)
-        table = table.assign(_rank=rank).sort_values(["_rank", "channel_z"]).drop(columns="_rank")
-    columns = {
-        "name": st.column_config.TextColumn("Company"),
-        "quality_score": st.column_config.NumberColumn("Quality Score", format="%.0f"),
-        "roic_pct": st.column_config.NumberColumn("ROIC", format="%.1f%%"),
-        "earnings_growth_pct": st.column_config.NumberColumn("Earnings growth", format="%.1f%%/yr"),
-        "operating_margin_pct": st.column_config.NumberColumn("Op. margin", format="%.1f%%"),
-        "fcf_margin_pct": st.column_config.NumberColumn("FCF margin", format="%.1f%%"),
-        "net_debt_to_ebitda": st.column_config.NumberColumn("Net debt/EBITDA", format="%.1fx"),
-        "fiscal_year_end": st.column_config.DateColumn("Fiscal year", format="YYYY-MM"),
-        **_status_columns(cfg),
-    }
+    tickers = tuple(table.index)
+    run_cfg = settings.apply(cfg)
+    with st.spinner("Today's prices and valuations..."):
+        status = _today_status(tuple((t, plan.names.get(t, t)) for t in tickers), run_cfg)
+        valuation = _valuation(settings, edgar, tickers)
+    table = table.join(status[["channel_z", "rsi"]], how="left").join(valuation, how="left")
+    bands = [s.std for s in run_cfg.strategies]
+    table["recommendation"] = [
+        ps.recommendation(row, settings.rule, bands, settings.rsi_threshold)
+        for row in table.to_dict(orient="records")
+    ]
+    table["_rank"] = table["recommendation"].map(ps.recommendation_rank)
+    table = table.sort_values(["_rank", "channel_z"]).drop(columns="_rank")
     st.dataframe(
-        table[[c for c in columns if c in table.columns]],
-        column_config=columns,
+        table[[c for c in REC_COLUMNS if c in table.columns]],
+        column_config=REC_COLUMNS,
         width="stretch",
     )
     st.caption(
-        f"A buy fires when the close is at or below the band **and** the RSI crosses back above "
-        f"{settings.rsi_threshold:g}; it is executed at the next close (🟢). 🟠 = in the zone, "
-        "waiting for the RSI to turn up; 🟡 = in the zone but the RSI is already above the "
-        "threshold, so no buy until it dips again. Annual figures only (the "
-        "Quality Screener tab uses trailing-twelve-month margins, so scores can differ a little)."
+        "🟢 = the stock meets every criterion today: quality, valuation filters, price at or "
+        f"below a lower band of its {settings.channel_years:g}-year regression channel and RSI "
+        f"back above {settings.rsi_threshold:g} (🟠 = still falling, wait). P/E vs 5y median: "
+        + (
+            "market cap / latest annual net income (SEC filings), as in the backtest. "
+            if plan.pe_ratio is not None
+            else "Yahoo price / trailing EPS vs its median over Yahoo's ~4 years. "
+        )
+        + "Forward P/E and PEG: Yahoo analyst estimates. Annual figures only (the Quality "
+        "Screener tab uses trailing-twelve-month margins, so scores can differ a little)."
     )
 
 
@@ -620,6 +663,8 @@ def render() -> None:
         )
     for note in plan.warnings:
         st.caption(f"ℹ️ {note}")
+    if note := ps.backtest_valuation_note(plan, settings):
+        st.caption(f"ℹ️ {note}")
 
     start, end = _period_selector(settings, first, market.benchmark.index[-1], cfg)
     tax = round(float(st.session_state.get("picking_tax", cfg.tax_rate * 100)) / 100, 4)
@@ -652,5 +697,5 @@ def render() -> None:
     names = {**plan.names, **market.names}
     _render_composition(result, names)
     _render_trades(result, names)
-    _render_today(settings, plan, _status(settings, edgar), cfg)
+    _render_today(settings, plan, edgar, cfg)
     _render_method(settings.apply(cfg), settings, plan.source)

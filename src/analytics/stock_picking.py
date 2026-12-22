@@ -828,43 +828,9 @@ def default_start(end: pd.Timestamp, cfg: PickingConfig) -> pd.Timestamp:
     return end - pd.DateOffset(years=cfg.default_years)
 
 
-# Where a stock stands against a buy rule today (see :func:`signal_state`).
-STATE_SIGNAL = "🟢 Buy signal"
-STATE_RECENT = "🔵 Recent signal"
-STATE_WAITING = "🟠 Waiting for RSI turn"
-STATE_BELOW = "🟡 Below band, RSI > {threshold:g}"
-STATE_OUT = "⚪ Out of zone"
-RECENT_SIGNAL_SESSIONS = 5
-
-
-def signal_state(close: pd.Series, std: float, cfg: PickingConfig) -> tuple[str, pd.Timestamp]:
-    """State of one buy rule at the last close, and the date of its last signal.
-
-    Signal today (bought at the next close) > signal in the last 5 sessions (already bought)
-    > below the band with the RSI at or under the threshold (a turn-up triggers a buy)
-    > below the band with the RSI already above it (no buy until it dips under and turns up
-    again) > out of the zone (inside or above the channel)."""
-    sig = buy_signals(close, std, cfg)
-    fired = sig.index[sig.to_numpy()]
-    last = fired[-1] if len(fired) else pd.NaT
-    channel = rolling_channel(close, cfg.channel_days).iloc[-1]
-    lower = channel["Trend"] - std * channel["Std"]
-    rsi = float(rsi_series(close, cfg.rsi_window).iloc[-1])
-    if bool(sig.iloc[-1]):
-        state = STATE_SIGNAL
-    elif len(fired) and close.index.get_loc(last) >= len(close) - 1 - RECENT_SIGNAL_SESSIONS:
-        state = STATE_RECENT
-    elif np.isfinite(lower) and close.iloc[-1] <= lower:
-        below = STATE_BELOW.format(threshold=cfg.rsi_threshold)
-        state = STATE_WAITING if rsi <= cfg.rsi_threshold else below
-    else:
-        state = STATE_OUT
-    return state, last
-
-
 def current_status(market: PickingMarket, cfg: PickingConfig) -> pd.DataFrame:
     """Where each pool stock stands at its last close: position in its 3-year channel
-    (in standard deviations), RSI, and per strategy its :func:`signal_state`."""
+    (in standard deviations) and RSI."""
     rows = []
     for ticker in market.tickers:
         close = market.signal_close[ticker]
@@ -881,7 +847,5 @@ def current_status(market: PickingMarket, cfg: PickingConfig) -> pd.DataFrame:
             "channel_z": float(z),
             "rsi": float(rsi_series(close, cfg.rsi_window).iloc[-1]),
         }
-        for s in cfg.strategies:
-            row[f"state_{s.key}"], row[f"last_{s.key}"] = signal_state(close, s.std, cfg)
         rows.append(row)
     return pd.DataFrame(rows).set_index("ticker")

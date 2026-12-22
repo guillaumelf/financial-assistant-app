@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 
 from src.analytics import quality as q
+from src.data import parsers
 from src.data.yf_client import FundamentalData
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,7 @@ METRIC_KEYS = (
     "net_margin_pct",
     "net_debt_to_ebitda",
     "earnings_growth_pct",
+    "net_income",  # latest fiscal year, for the point-in-time P/E
 )
 
 REVENUE = (
@@ -242,6 +244,7 @@ def score_fundamentals(fd: FundamentalData) -> dict[str, float]:
         "net_margin_pct": metrics.net_margin_pct,
         "net_debt_to_ebitda": metrics.net_debt_to_ebitda,
         "earnings_growth_pct": q.earnings_growth_pct(fd),
+        "net_income": parsers.latest_value(fd.income_annual, parsers.NET_INCOME_KEYS),
     }
 
 
@@ -258,7 +261,7 @@ def history_frame(rows: list[tuple[pd.Timestamp, pd.Timestamp, dict[str, float]]
 
 
 # Bump when the statement rebuild or the scoring changes: cached histories are recomputed.
-HISTORY_VERSION = 1
+HISTORY_VERSION = 2
 
 
 def edgar_history(
@@ -512,6 +515,12 @@ class QualityRule:
     min_net_margin: float | None = None
     min_fcf_margin: float | None = None
     max_net_debt_ebitda: float | None = None
+    # Valuation gates, applied to the top N (a stock too expensive is not bought). Only the
+    # P/E vs its 5-year median has a point-in-time history; forward P/E and PEG rest on
+    # today's analyst estimates (recommendations only).
+    max_pe_vs_median: float | None = None
+    max_forward_pe: float | None = None
+    max_peg: float | None = None
 
     def admits(self, m: pd.Series) -> bool:
         def ok(key: str, bound: float | None, upper: bool = False) -> bool:
@@ -541,6 +550,32 @@ class QualityRule:
             return False
         score = m.get("quality_score")
         return score is not None and np.isfinite(score) and score < self.min_quality_score
+
+
+PE_MEDIAN_MONTHS = 60
+PE_MIN_MONTHS = 24
+
+
+def pe_vs_median(
+    caps: pd.DataFrame, histories: Mapping[str, pd.DataFrame]
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Month-end trailing P/E (market cap / net income of the latest annual report filed
+    by then, ``NaN`` if not positive or stale) and its ratio to the median P/E of the
+    previous 5 years (at least 2 years of valid months)."""
+    tickers = [t for t in histories if t in caps.columns and not histories[t].empty]
+    income = metrics_on_calendar({t: histories[t] for t in tickers}, caps.index)["net_income"]
+    pe_df = caps[tickers] / income.where(income > 0)
+    median = pe_df.rolling(PE_MEDIAN_MONTHS, min_periods=PE_MIN_MONTHS).median()
+    return pe_df, pe_df / median
+
+
+def monthly_on_calendar(monthly: pd.DataFrame, calendar: pd.DatetimeIndex) -> pd.DataFrame:
+    """Each day gets the value of the last month-end strictly before its month (a month-end
+    close is only known once the month is over)."""
+    shifted = monthly.copy()
+    shifted.index = shifted.index.to_period("M").to_timestamp() + pd.offsets.MonthBegin(1)
+    shifted = shifted[~shifted.index.duplicated(keep="last")]
+    return shifted.reindex(shifted.index.union(calendar)).ffill().reindex(calendar)
 
 
 def metrics_on_calendar(
@@ -588,11 +623,14 @@ def eligibility(
     histories: Mapping[str, pd.DataFrame],
     members: pd.DataFrame,
     rule: QualityRule,
+    pe_ratio: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Daily ``(buyable, sell)`` boolean frames over ``calendar``.
 
     ``buyable``: the stock is a universe member (``members``) admitted by ``rule`` and among
-    the ``top_n`` of those by Quality Score, then ROIC, with the data known that day.
+    the ``top_n`` of those by Quality Score, then ROIC, with the data known that day; with
+    ``rule.max_pe_vs_median`` and a daily ``pe_ratio`` (P/E / 5-year median), it must also
+    not be more expensive than that (unknown ratio = not bought).
     ``sell``: its known Quality Score is below ``rule.min_quality_score``."""
     tickers = list(histories)
     m = metrics_on_calendar(histories, calendar)
@@ -622,6 +660,10 @@ def eligibility(
         rows = np.arange(len(calendar))[:, None]
         buy[rows, top] = True
         buy &= admitted
+    if rule.max_pe_vs_median is not None and pe_ratio is not None:
+        ratio = pe_ratio.reindex(index=calendar, columns=tickers).to_numpy(dtype=float)
+        with np.errstate(invalid="ignore"):
+            buy &= np.isfinite(ratio) & (ratio <= rule.max_pe_vs_median)
     with np.errstate(invalid="ignore"):
         sell = np.isfinite(score) & (score < rule.min_quality_score)
     return (

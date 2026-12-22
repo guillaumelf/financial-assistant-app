@@ -96,19 +96,6 @@ def test_buy_signal_waits_for_the_rsi_to_turn_up_inside_the_zone():
     assert close.iloc[pos] <= channel["Trend"].iloc[pos] - channel["Std"].iloc[pos]
 
 
-def test_signal_state_from_out_of_zone_to_recent_signal():
-    cfg = dataclasses.replace(CFG, channel_days=200)
-    close = dip_then_rebound()
-    pos = close.index.get_loc(sp.buy_signals(close, 1.0, cfg).idxmax())
-    assert sp.signal_state(close.iloc[:250], 1.0, cfg)[0] == sp.STATE_OUT  # rising
-    assert sp.signal_state(close.iloc[:pos], 1.0, cfg)[0] == sp.STATE_WAITING  # before turn
-    state, last = sp.signal_state(close.iloc[: pos + 1], 1.0, cfg)
-    assert state == sp.STATE_SIGNAL and last == close.index[pos]
-    assert sp.signal_state(close.iloc[: pos + 4], 1.0, cfg)[0] == sp.STATE_RECENT
-    late, _ = sp.signal_state(close.iloc[: pos + 1 + sp.RECENT_SIGNAL_SESSIONS + 1], 1.0, cfg)
-    assert late in (sp.STATE_OUT, sp.STATE_BELOW.format(threshold=cfg.rsi_threshold))
-
-
 def test_no_signal_without_a_full_channel_window():
     cfg = dataclasses.replace(CFG, channel_days=500)
     assert not sp.buy_signals(dip_then_rebound(), 1.0, cfg).any()

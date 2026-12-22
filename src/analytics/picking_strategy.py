@@ -36,7 +36,7 @@ UNIVERSES = {"sp100": "S&P 100", "sp500": "S&P 500", "eurostoxx50": "Euro Stoxx 
 POINT_IN_TIME = {"sp100": 100, "sp500": None}  # None = every member
 FIRST_YEAR = 2009  # EDGAR XBRL financial data starts in 2009
 TRADING_DAYS_PER_YEAR = 252
-FILTER_KEYS = (
+ENTRY_FILTER_KEYS = (
     "min_roic",
     "min_earnings_growth",
     "min_operating_margin",
@@ -44,6 +44,20 @@ FILTER_KEYS = (
     "min_fcf_margin",
     "max_net_debt_ebitda",
 )
+# Valuation gates on the top N; forward P/E and PEG only exist for today (no history).
+VALUATION_KEYS = ("max_pe_vs_median", "max_forward_pe", "max_peg")
+FILTER_KEYS = ENTRY_FILTER_KEYS + VALUATION_KEYS
+FILTER_LABELS = {
+    "min_roic": "ROIC %",
+    "min_earnings_growth": "earnings growth %/yr",
+    "min_operating_margin": "operating margin %",
+    "min_net_margin": "net margin %",
+    "min_fcf_margin": "FCF margin %",
+    "max_net_debt_ebitda": "net debt/EBITDA",
+    "max_pe_vs_median": "P/E vs 5y median",
+    "max_forward_pe": "forward P/E",
+    "max_peg": "PEG",
+}
 EDGAR_WORKERS = 4
 
 ProgressFn = Callable[[float, str], None]
@@ -95,6 +109,10 @@ class StrategySettings:
             raise StrategySettingsError("channel_years must be between 1 and 10")
         if not 0 < self.monthly_contribution <= 1_000_000:
             raise StrategySettingsError("monthly_contribution must be positive")
+        for key in VALUATION_KEYS:
+            bound = getattr(r, key)
+            if bound is not None and not bound > 0:
+                raise StrategySettingsError(f"{key} must be positive")
         if self.mode == "manual" and not self.manual_pool:
             raise StrategySettingsError("the manual pool is empty")
         return self
@@ -128,6 +146,7 @@ class StrategySettings:
         else:
             out["pool"] = list(self.pool)
             out["min_quality_score"] = self.rule.min_quality_score
+            out.update({k: getattr(self.rule, k) for k in VALUATION_KEYS if getattr(self.rule, k)})
         out.update(
             rsi_threshold=self.rsi_threshold,
             channel_years=self.channel_years,
@@ -146,15 +165,8 @@ class StrategySettings:
             )
         filters = [
             f"{label} {'<=' if key.startswith('max') else '>='} {getattr(r, key):g}"
-            for key, label in (
-                ("min_roic", "ROIC %"),
-                ("min_earnings_growth", "earnings growth %/yr"),
-                ("min_operating_margin", "operating margin %"),
-                ("min_net_margin", "net margin %"),
-                ("min_fcf_margin", "FCF margin %"),
-                ("max_net_debt_ebitda", "net debt/EBITDA"),
-            )
-            if getattr(r, key) is not None and self.mode == "quality_top"
+            for key, label in FILTER_LABELS.items()
+            if getattr(r, key) is not None and (self.mode == "quality_top" or key in VALUATION_KEYS)
         ]
         extra = f", {', '.join(filters)}" if filters else ""
         return (
@@ -176,6 +188,10 @@ class QualityPlan:
     names: dict[str, str]
     source: str  # "SEC EDGAR", "Yahoo Finance" or a mix
     rankings: dict[pd.Timestamp, list[str]] | None = None  # month-end -> members
+    # Month-end trailing P/E and P/E / 5-year median (point in time; universes with
+    # market caps only)
+    pe: pd.DataFrame | None = None
+    pe_ratio: pd.DataFrame | None = None
     static_members: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     failures: dict[str, str] = field(default_factory=dict)
@@ -362,12 +378,15 @@ def point_in_time_plan(
         ticker_preds,
     )
     names = dict(zip(membership.intervals["ticker"], membership.intervals["name"], strict=True))
+    pe, pe_ratio = qh.pe_vs_median(caps[[t for t in union if t in caps.columns]], histories)
     say(1.0, "Done")
     return QualityPlan(
         histories=histories,
         names={t: names.get(t, t) for t in union},
         source="SEC EDGAR",
         rankings=rankings,
+        pe=pe,
+        pe_ratio=pe_ratio,
         warnings=[
             "Companies that left the index and are no longer quoted on Yahoo Finance (e.g. "
             "acquired or bankrupt) cannot be bought in the backtest: a small survivorship "
@@ -448,6 +467,7 @@ def signals_for(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Daily ``(buyable, sell)`` frames for the settings' mode."""
     tickers = list(plan.histories)
+    ratio = qh.monthly_on_calendar(plan.pe_ratio, calendar) if plan.pe_ratio is not None else None
     if settings.mode == "manual":
         _, sell = qh.eligibility(
             calendar,
@@ -455,9 +475,38 @@ def signals_for(
             pd.DataFrame(True, index=calendar, columns=tickers),
             replace(settings.rule, top_n=len(tickers)),
         )
-        return ~sell, sell
+        buy = ~sell
+        bound = settings.rule.max_pe_vs_median
+        if bound is not None and ratio is not None:
+            r = ratio.reindex(columns=tickers)
+            buy &= r.notna() & (r <= bound)
+        return buy, sell
     members = qh.members_matrix(calendar, plan.universe_on, tickers)
-    return qh.eligibility(calendar, plan.histories, members, settings.rule)
+    return qh.eligibility(calendar, plan.histories, members, settings.rule, ratio)
+
+
+def backtest_valuation_note(plan: QualityPlan, settings: StrategySettings) -> str | None:
+    """What the backtest cannot reflect of the valuation gates (``None`` = all applied)."""
+    r = settings.rule
+    ignored = [FILTER_LABELS[k] for k in ("max_forward_pe", "max_peg") if getattr(r, k)]
+    if r.max_pe_vs_median is not None and plan.pe_ratio is None:
+        ignored.insert(0, FILTER_LABELS["max_pe_vs_median"])
+    if not ignored:
+        return None
+    return (
+        f"The backtest ignores {', '.join(ignored)}: "
+        + (
+            "analyst estimates only exist for today. "
+            if any(k in ignored for k in ("forward P/E", "PEG"))
+            else ""
+        )
+        + (
+            "No point-in-time P/E history for this universe (S&P 100 / 500 with SEC EDGAR only). "
+            if plan.pe_ratio is None and r.max_pe_vs_median is not None
+            else ""
+        )
+        + "They still filter today's recommendations."
+    )
 
 
 def candidates_today(
@@ -491,3 +540,109 @@ def candidates_today(
     rank = np.cumsum(df["admitted"].to_numpy())
     df["candidate"] = df["admitted"] & (rank <= settings.rule.top_n)
     return df.set_index("ticker")
+
+
+# ---------------------------------------------------------------------------
+# Today's recommendations
+# ---------------------------------------------------------------------------
+
+REC_BUY = "🟢 Buy"
+REC_WAIT = "🟠 Wait"
+REC_ABOVE = "⚪ Above the band"
+REC_EXPENSIVE = "🔴 Too expensive"
+REC_NO_DATA = "⚫ No valuation data"
+REC_ORDER = (REC_BUY, REC_WAIT, REC_ABOVE, REC_EXPENSIVE, REC_NO_DATA)
+VALUATION_COLUMNS = {
+    "max_pe_vs_median": "pe_vs_median",
+    "max_forward_pe": "forward_pe",
+    "max_peg": "peg",
+}
+
+
+def _positive(value: Any) -> float:
+    try:
+        v = float(value)
+    except TypeError, ValueError:
+        return np.nan
+    return v if np.isfinite(v) and v > 0 else np.nan
+
+
+def valuation_today(plan: QualityPlan, tickers: list[str]) -> pd.DataFrame:
+    """Trailing P/E, its ratio to the 5-year median, forward P/E and PEG of ``tickers``.
+
+    P/E vs median comes from the plan's point-in-time series (the same as the backtest:
+    market cap / latest annual net income, current month) when it has one, else from Yahoo
+    (Opportunity tab: price / TTM EPS vs its median over Yahoo's ~4 years). Forward P/E and
+    PEG are Yahoo's (analyst estimates)."""
+    from src.data import yf_client
+
+    out = pd.DataFrame(
+        np.nan, index=tickers, columns=["pe", "pe_median", "pe_vs_median", "forward_pe", "peg"]
+    )
+    if not tickers:
+        return out
+    infos = yf_client.fetch_many(tickers, yf_client.fetch_info).results
+    for t, info in infos.items():
+        out.loc[t, "forward_pe"] = _positive(info.get("forwardPE"))
+        out.loc[t, "peg"] = _positive(info.get("pegRatio") or info.get("trailingPegRatio"))
+        out.loc[t, "pe"] = _positive(info.get("trailingPE"))
+    from_plan = []
+    if plan.pe is not None and plan.pe_ratio is not None:
+        for t in tickers:
+            if t in plan.pe.columns:
+                pe = plan.pe[t].dropna()
+                ratio = plan.pe_ratio[t].dropna()
+                if len(ratio) and len(pe) and ratio.index[-1] == pe.index[-1]:
+                    out.loc[t, "pe"] = float(pe.iloc[-1])
+                    out.loc[t, "pe_vs_median"] = float(ratio.iloc[-1])
+                    out.loc[t, "pe_median"] = float(pe.iloc[-1] / ratio.iloc[-1])
+                    from_plan.append(t)
+    rest = [t for t in tickers if t not in from_plan]
+    if rest:
+        from src.analytics import opportunity
+
+        metrics = yf_client.fetch_many(rest, opportunity.analyze_opportunity).results
+        for t, m in metrics.items():
+            out.loc[t, "pe_median"] = _positive(m.pe_median_5y)
+            pe = _positive(m.pe_trailing)
+            if np.isfinite(pe):
+                out.loc[t, "pe"] = pe
+            out.loc[t, "pe_vs_median"] = out.loc[t, "pe"] / out.loc[t, "pe_median"]
+    return out
+
+
+def recommendation(
+    row: Mapping[str, Any], rule: qh.QualityRule, bands: list[float], rsi_threshold: float
+) -> str:
+    """Today's call for one candidate: valuation gates first, then the channel and RSI.
+
+    🔴 a valuation gate is exceeded · ⚫ a gate is set but the figure is unknown · 🟢 at or
+    below a lower band with the RSI above the threshold (the falling-knife guard is passed)
+    · 🟠 below a band but the RSI is still at or under it · ⚪ above the shallowest band."""
+    expensive, unknown = [], []
+    for key, column in VALUATION_COLUMNS.items():
+        bound = getattr(rule, key)
+        if bound is None:
+            continue
+        value = row.get(column)
+        if value is None or not np.isfinite(value):
+            unknown.append(FILTER_LABELS[key])
+        elif value > bound:
+            expensive.append(FILTER_LABELS[key])
+    if expensive:
+        return f"{REC_EXPENSIVE} ({', '.join(expensive)})"
+    if unknown:
+        return f"{REC_NO_DATA} ({', '.join(unknown)})"
+    z, rsi = row.get("channel_z"), row.get("rsi")
+    if z is None or not np.isfinite(z):
+        return REC_ABOVE
+    for band in sorted(bands, reverse=True):
+        if z <= -band:
+            if rsi is not None and np.isfinite(rsi) and rsi > rsi_threshold:
+                return f"{REC_BUY} (below -{band:g} std)"
+            return f"{REC_WAIT}: RSI <= {rsi_threshold:g} (below -{band:g} std)"
+    return f"{REC_ABOVE} (-{min(bands):g} std)" if bands else REC_ABOVE
+
+
+def recommendation_rank(label: str) -> int:
+    return next((i for i, p in enumerate(REC_ORDER) if label.startswith(p)), len(REC_ORDER))

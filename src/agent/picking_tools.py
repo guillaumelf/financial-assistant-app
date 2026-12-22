@@ -92,6 +92,7 @@ FILTER_EXAMPLES = [
     "Top 10 S&P 100 stocks with ROIC > 15% and earnings growth > 12%/year",
     "Only net-cash companies (net debt / EBITDA <= 0) with an operating margin > 25%",
     "Quality Score >= 80 to buy and keep, FCF margin > 20%",
+    "Only buy when the P/E is not above its 5-year median, or forward P/E < 25 / PEG < 2",
     "Wider net: top 30 of the S&P 500, RSI turn-up at 35, 2-year channel",
     "My own selection: AAPL, MSFT, ASML.AS, COST",
 ]
@@ -320,7 +321,15 @@ def get_stock_picking_strategy(ctx: Any) -> dict[str, Any]:
             "universe": list(ps.UNIVERSES.values()),
             "top_n": "buy candidates, 1-50 (default 20)",
             "min_quality_score": "to buy and to keep a line, 0-100 (default 60)",
-            "entry_filters": list(ps.FILTER_KEYS),
+            "entry_filters": list(ps.ENTRY_FILTER_KEYS),
+            "valuation_filters": {
+                "max_pe_vs_median": "trailing P/E / its 5-year median, e.g. 1.0 (also in the "
+                "backtest)",
+                "max_forward_pe": "e.g. 25 (today's recommendations only: no history)",
+                "max_peg": "e.g. 2 (today's recommendations only: no history)",
+            },
+            "recommendations": "the tab's table gives a green light to the top stocks that "
+            "meet every criterion today (valuation, price below a channel band, RSI > 30)",
             "rsi_threshold": "RSI turn-up level, 5-50 (default 30)",
             "channel_years": "regression channel length, 1-5 years (default 3)",
             "monthly_contribution": "USD per month (default 1000)",
@@ -381,7 +390,8 @@ def update_stock_picking_strategy(
     for name in ps.FILTER_KEYS:
         if name in filters and (value := _num(filters[name])) is not None:
             changes[name] = value
-            changes.setdefault("mode", "quality_top")
+            if name in ps.ENTRY_FILTER_KEYS:  # valuation gates also apply to a manual pool
+                changes.setdefault("mode", "quality_top")
     if not changes:
         raise PickingToolError("Nothing to change: pass at least one setting (or reset=true).")
     try:
