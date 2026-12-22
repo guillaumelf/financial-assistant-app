@@ -17,7 +17,7 @@ RAW = json.loads(b.BROWN_CONFIG_PATH.read_text(encoding="utf-8"))
 CFG = b.parse_brown_config(RAW)
 FRICTIONLESS = dataclasses.replace(CFG, cost_rate=0.0, tax_rate=0.0)
 Q = list(b.QUADRANTS)
-N_MIX = 27  # 3 gold/equity splits x 3 S&P 500/Nasdaq x2 splits x 3 energy/T-bills splits
+N_MIX = 27  # 3 gold/equity splits x 3 Nasdaq x2 weights x 3 energy/T-bills splits
 
 
 # ---------------------------------------------------------------------------
@@ -429,32 +429,43 @@ def test_cagr_objective_picks_the_highest_return(market):
     assert calmar.objective is b.Objective.CALMAR  # default
 
 
-def test_inflationary_boom_splits_equities_between_spx_and_nasdaq_x2():
+def test_inflationary_boom_nasdaq_x2_is_capped_at_10pct_of_the_portfolio():
     tpl = CFG.quadrants[Quadrant.INFLATIONARY_BOOM]
-    assert tpl.split == ("SPX", "NDX2X") and tpl.split_options == (
-        0,
-        0.25,
-        0.5,
-    )  # Nasdaq x2 capped at 50%
+    assert tpl.split == ("SPX", "NDX2X")
+    assert max(tpl.split_options) <= 0.10 and tpl.split_options == (0, 0.05, 0.1)
     qi = list(b.QUADRANTS).index(Quadrant.INFLATIONARY_BOOM)
     keys = CFG.asset_keys
-    for split, ndx in [(0.0, 0.0), (0.5, 0.21), (1.0, 0.42)]:
-        mix = [1.0, 0.3, 0.3, 1.0]
+    for amount in tpl.split_options:
         s = [0.0] * 4
-        s[qi] = split
-        spec = b.StrategySpec(tuple(mix), priority=(0.6,) * 4, split=tuple(s))
+        s[qi] = amount
+        spec = b.StrategySpec((1.0, 0.3, 0.3, 1.0), priority=(0.6,) * 4, split=tuple(s))
         w = dict(zip(keys, spec.weights(CFG)[qi], strict=True))
-        # 60% priority sleeve: 30% gold / 70% equities, then equities split SPY / QLD.
+        # 60% priority sleeve: 30% gold / 70% S&P 500, then `amount` moved SPY -> QLD.
         assert w["GOLD"] == pytest.approx(0.18)
-        assert w["NDX2X"] == pytest.approx(ndx)
-        assert w["SPX"] + w["NDX2X"] == pytest.approx(0.42)
+        assert w["NDX2X"] == pytest.approx(amount)
+        assert w["SPX"] == pytest.approx(0.42 - amount)
         assert sum(w.values()) == pytest.approx(1.0)
-    label = spec.label(CFG)
-    assert "I-Boom SPY/QLD 0%/100%" in label
+    assert "I-Boom QLD 10% (from SPY)" in spec.label(CFG)
+    # The same weight applies month by month, other quadrants untouched.
+    q_idx = np.array([qi, 0, qi])
+    tw = spec.targets(CFG, q_idx, np.zeros(3), np.zeros(3))
+    assert tw[[0, 2], keys.index("NDX2X")] == pytest.approx([0.10, 0.10])
+
+
+def test_split_never_takes_more_than_the_asset_holds():
+    qi = list(b.QUADRANTS).index(Quadrant.INFLATIONARY_BOOM)
+    s = [0.0] * 4
+    s[qi] = 0.10
+    # 30% priority share, 70% of it gold: only 9% S&P 500 to move.
+    spec = b.StrategySpec((1.0, 0.7, 0.3, 1.0), priority=(0.3,) * 4, split=tuple(s))
+    w = dict(zip(CFG.asset_keys, spec.weights(CFG)[qi], strict=True))
+    assert w["SPX"] == pytest.approx(0.0, abs=1e-12)
+    assert w["NDX2X"] == pytest.approx(0.09)
+    assert sum(w.values()) == pytest.approx(1.0)
 
 
 def test_restrict_maps_unseen_quadrants_to_defaults_instead_of_dropping():
-    spec = b.StrategySpec((1.0, 0.7, 0.3, 1.0), priority=(0.4,) * 4, split=(0.0, 1.0, 0.0, 0.0))
+    spec = b.StrategySpec((1.0, 0.7, 0.3, 1.0), priority=(0.4,) * 4, split=(0.0, 0.1, 0.0, 0.0))
     (kept,) = b.restrict_to_observed([spec], CFG, observed={2})
     d_priority, d_mix = b.default_spec_values(CFG)
     assert kept.priority[1] == d_priority[1]

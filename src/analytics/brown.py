@@ -7,8 +7,8 @@ favoured by the current macro quadrant (Tab 3's regime, point-in-time) and, abov
 
 * Disinflationary boom -> priority Nasdaq-100 x2, almost no cash, no gold.
 * Inflationary boom    -> priority gold / equities mix (equities = S&P 500 and/or
-  Nasdaq-100 x2, at most 50% Nasdaq x2, split tested by the grid), no long
-  bonds.
+  up to 10% of the portfolio in Nasdaq-100 x2 taken from the S&P 500, tested by
+  the grid), no long bonds.
 * Inflationary bust    -> priority world energy / T-bills mix (+ gold), no long bonds.
 * Deflationary bust    -> priority long bonds (+ cash), no gold.
 * Gold and long bonds are never held at the same time.
@@ -19,7 +19,7 @@ the strategies differ by:
 * weighting: **fixed** priority share per quadrant, or **dynamic** — the share grows from a
   minimum near the axes to a maximum deep in the quadrant's corner (from the X/Y coordinates);
 * the split of two-asset priorities (gold/equities, energy/T-bills);
-* the S&P 500 / Nasdaq-100 x2 split of the inflationary-boom equities;
+* the inflationary-boom Nasdaq-100 x2 weight (0/5/10% of the portfolio, from the S&P 500);
 * the rebalancing rule: every month, every 3 months, once a year or on quadrant change.
 
 Realistic frictions for a French taxable account (CTO): ``cost_rate`` of every traded amount,
@@ -136,8 +136,8 @@ class QuadrantTemplate:
     remainder: dict[str, float]
     avoid: tuple[str, ...] = ()
     mix_options: tuple[float, ...] = (1.0,)
-    split: tuple[str, str] | None = None  # (asset, alternative): part of asset moved to alt
-    split_options: tuple[float, ...] = (0.0,)  # share of ``asset`` moved to the alternative
+    split: tuple[str, str] | None = None  # (asset, alternative): weight moved asset -> alt
+    split_options: tuple[float, ...] = (0.0,)  # portfolio weight given to the alternative
 
     @property
     def variants(self) -> list[tuple[float, float]]:
@@ -158,11 +158,8 @@ class QuadrantTemplate:
             out[asset] = out.get(asset, 0.0) + rest * share
         return out
 
-    def poles(
-        self, mix: float, keys: Sequence[str], split: float = 0.0
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """``(P, R)`` with ``weights = share * P + (1 - share) * R`` (linear in the share);
-        ``split`` moves that part of the split asset's weight to its alternative."""
+    def poles(self, mix: float, keys: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+        """``(P, R)`` with ``weights = share * P + (1 - share) * R`` (linear in the share)."""
         keys = list(keys)
         p, r = np.zeros(len(keys)), np.zeros(len(keys))
         if len(self.priority) == 1:
@@ -172,12 +169,6 @@ class QuadrantTemplate:
             p[keys.index(self.priority[1])] = 1.0 - mix
         for asset, share in self.remainder.items():
             r[keys.index(asset)] += share
-        if self.split is not None and split:
-            src, dst = keys.index(self.split[0]), keys.index(self.split[1])
-            for vec in (p, r):
-                moved = vec[src] * split
-                vec[src] -= moved
-                vec[dst] += moved
         return p, r
 
 
@@ -282,8 +273,8 @@ def validate_config(cfg: BrownConfig) -> None:
         if tpl.split is not None:
             if tpl.split[0] not in used:
                 raise BrownConfigError(f"{quadrant.value}: split asset {tpl.split[0]} not held")
-            if not all(0 <= s <= 1 for s in tpl.split_options):
-                raise BrownConfigError(f"{quadrant.value}: split options must be in [0, 1]")
+            if not all(0 <= s < 1 for s in tpl.split_options):
+                raise BrownConfigError(f"{quadrant.value}: split weights must be in [0, 1)")
             if any(tpl.split_options):
                 used.add(tpl.split[1])
         unknown = used - set(cfg.assets)
@@ -337,7 +328,7 @@ class StrategySpec:
     priority: tuple[float, ...] = ()  # FIXED: priority share per quadrant
     share_range: tuple[float, float] = (0.0, 0.0)  # DYNAMIC: share near axes -> in corners
     scale_pct: float = 0.0  # DYNAMIC: axis distance giving tanh(1) = 76% of the move
-    split: tuple[float, ...] = ()  # per quadrant: share of the split asset moved (default 0)
+    split: tuple[float, ...] = ()  # per quadrant: weight moved to the alternative (default 0)
 
     def split_of(self, qi: int) -> float:
         return self.split[qi] if self.split else 0.0
@@ -345,10 +336,24 @@ class StrategySpec:
     def poles(self, cfg: BrownConfig) -> tuple[np.ndarray, np.ndarray]:
         """``(P, R)`` arrays of shape ``(Q, A)`` (priority / remainder sleeve weights)."""
         pairs = [
-            cfg.quadrants[q].poles(self.mix[qi], cfg.asset_keys, self.split_of(qi))
-            for qi, q in enumerate(QUADRANTS)
+            cfg.quadrants[q].poles(self.mix[qi], cfg.asset_keys) for qi, q in enumerate(QUADRANTS)
         ]
         return np.stack([p for p, _ in pairs]), np.stack([r for _, r in pairs])
+
+    def apply_split(self, cfg: BrownConfig, w: np.ndarray, q_idx: np.ndarray) -> np.ndarray:
+        """Move a fixed portfolio weight from the split asset to its alternative (e.g. at most
+        10% Nasdaq-100 x2 taken from the S&P 500), never more than the asset holds."""
+        keys = cfg.asset_keys
+        for qi, q in enumerate(QUADRANTS):
+            tpl, amount = cfg.quadrants[q], self.split_of(qi)
+            if tpl.split is None or not amount:
+                continue
+            rows = q_idx == qi
+            src, dst = keys.index(tpl.split[0]), keys.index(tpl.split[1])
+            moved = np.minimum(amount, w[rows, src])
+            w[rows, src] -= moved
+            w[rows, dst] += moved
+        return w
 
     def priority_share(self, q_idx: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         if self.weighting is Weighting.FIXED:
@@ -362,13 +367,14 @@ class StrategySpec:
         """``(T, A)`` target weights for each month's quadrant and coordinates."""
         p, r = self.poles(cfg)
         share = self.priority_share(q_idx, x, y)[:, None]
-        return share * p[q_idx] + (1.0 - share) * r[q_idx]
+        q_idx = np.asarray(q_idx)
+        return self.apply_split(cfg, share * p[q_idx] + (1.0 - share) * r[q_idx], q_idx)
 
     def quadrant_weights(self, cfg: BrownConfig, shares: Sequence[float]) -> np.ndarray:
         """``(Q, A)`` weights for one priority share per quadrant."""
         p, r = self.poles(cfg)
         s = np.asarray(shares, dtype=float)[:, None]
-        return s * p + (1.0 - s) * r
+        return self.apply_split(cfg, s * p + (1.0 - s) * r, np.arange(len(QUADRANTS)))
 
     def weights(self, cfg: BrownConfig) -> np.ndarray:
         """``(Q, A)`` weights of a FIXED strategy (DYNAMIC: weights deep in the corners)."""
@@ -382,13 +388,12 @@ class StrategySpec:
             for qi, q in enumerate(QUADRANTS)
             if self.mix[qi] != 1.0
         ]
-        if cfg is not None:  # e.g. "I-Boom SPY/QLD 50%/50%"
+        if cfg is not None:  # e.g. "I-Boom QLD 10% (from SPY)"
             for qi, q in enumerate(QUADRANTS):
                 tpl = cfg.quadrants[q]
                 if tpl.split is not None and len(tpl.split_options) > 1:
                     src, dst = (cfg.assets[k] for k in tpl.split)
-                    s = self.split_of(qi)
-                    mixes.append(f"{SHORT_NAMES[q]} {src}/{dst} {1 - s:.0%}/{s:.0%}")
+                    mixes.append(f"{SHORT_NAMES[q]} {dst} {self.split_of(qi):.0%} (from {src})")
         if self.weighting is Weighting.FIXED:
             head = " | ".join(
                 f"{SHORT_NAMES[q]} {self.priority[qi]:.0%}" for qi, q in enumerate(QUADRANTS)

@@ -144,8 +144,8 @@ def _render_best_by_rule(result: b.BrownResult) -> None:
         "quadrant (D-Boom / I-Boom / I-Bust / D-Bust). *Driven by coordinates*: the priority "
         "share grows from its minimum near the axes to its maximum deep in the quadrant's "
         "corner. *mix* = split of two-asset priorities (Gold/equities, Energy/T-bills); "
-        "*SPY/QLD* = how the inflationary-boom equities are split between the S&P 500 and "
-        "the Nasdaq-100 x2."
+        "*I-Boom QLD x%* = share of the portfolio moved from the S&P 500 to the Nasdaq-100 x2 "
+        "in an inflationary boom (capped at 10%)."
     )
 
 
