@@ -24,7 +24,8 @@ and the flat tax ``tax_rate`` on realised capital gains only (accumulating ETFs:
 are reinvested inside the fund, so nothing is taxed until a sale)
 (net of carried-forward losses). Values are *liquidation values*: what is left after selling
 everything and paying the tax on unrealised gains — so buy & hold and active strategies
-compare fairly. The winner (max Calmar ratio: CAGR / |max drawdown|) gives today's
+compare fairly. The winner (max Calmar ratio: CAGR / |max drawdown|, or max CAGR if
+the user prefers raw return) gives today's
 recommended allocation. The selection is in-sample: its past performance overstates what to
 expect going forward.
 
@@ -91,6 +92,25 @@ class Rebalance(StrEnum):
             "yearly": "Once a year",
             "on_change": "On quadrant change",
         }[self.value]
+
+
+class Objective(StrEnum):
+    """What the winner maximises."""
+
+    CALMAR = "calmar"
+    CAGR = "cagr"
+
+    @property
+    def label(self) -> str:
+        return {
+            "calmar": "Calmar ratio (return / max drawdown)",
+            "cagr": "CAGR (highest return)",
+        }[self.value]
+
+    @property
+    def sort_columns(self) -> list[str]:
+        """Ranking keys, the other metric breaking ties."""
+        return ["calmar", "cagr_pct"] if self is Objective.CALMAR else ["cagr_pct", "calmar"]
 
 
 class Weighting(StrEnum):
@@ -624,6 +644,7 @@ class BrownResult:
     classic: pd.Series  # classic Brown 25 x 4, liquidation value in $
     reference_metrics: pd.DataFrame = field(default_factory=pd.DataFrame)
     unobserved: list[Quadrant] = field(default_factory=list)  # default weights, not optimised
+    objective: Objective = Objective.CALMAR
 
     @property
     def dates(self) -> pd.DatetimeIndex:
@@ -705,9 +726,13 @@ class BrownResult:
 
 
 def run_brown(
-    cfg: BrownConfig, inputs: BrownInputs, specs: Sequence[StrategySpec] | None = None
+    cfg: BrownConfig,
+    inputs: BrownInputs,
+    specs: Sequence[StrategySpec] | None = None,
+    objective: Objective = Objective.CALMAR,
 ) -> BrownResult:
-    """Simulate every grid strategy plus the references, rank by Calmar (then CAGR)."""
+    """Simulate every grid strategy plus the references, rank by ``objective`` (Calmar then
+    CAGR by default, or CAGR then Calmar)."""
     specs = list(specs or strategy_grid(cfg))
     closes = inputs.closes
     n = len(closes)
@@ -743,7 +768,7 @@ def run_brown(
     metrics.insert(0, "strategy", [s.label() for s in specs])
     metrics.insert(1, "weighting", [s.weighting.label for s in specs])
     metrics.insert(2, "rebalancing", [s.rebalance.label for s in specs])
-    order = metrics.sort_values(["calmar", "cagr_pct"], ascending=False, kind="stable").index
+    order = metrics.sort_values(objective.sort_columns, ascending=False, kind="stable").index
     winner = int(order[0])
     metrics = metrics.loc[order].reset_index(names="id")
     metrics.insert(1, "rank", np.arange(1, len(metrics) + 1))
@@ -777,6 +802,7 @@ def run_brown(
         pd.Series(classic.paths[0] * cfg.initial_capital, index=dates, name="Classic Brown"),
         refs,
         unobserved,
+        objective,
     )
 
 

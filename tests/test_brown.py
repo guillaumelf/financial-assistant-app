@@ -414,3 +414,16 @@ def test_inflation_curve_starts_at_capital(market):
 def test_round_percentages_keeps_the_total(values, expected):
     rounded = b.round_percentages(values)
     assert rounded.tolist() == expected and rounded.sum() == 100
+
+
+def test_cagr_objective_picks_the_highest_return(market):
+    calmar = b.run_brown(CFG, market)
+    cagr = b.run_brown(CFG, market, objective=b.Objective.CAGR)
+    assert cagr.objective is b.Objective.CAGR
+    assert (cagr.metrics["cagr_pct"].diff().dropna() <= 1e-12).all()  # sorted by CAGR
+    assert cagr.metrics.iloc[0]["cagr_pct"] == cagr.metrics["cagr_pct"].max()
+    assert (
+        cagr.reference_metrics.loc["Enhanced Brown (winner)", "cagr_pct"]
+        >= (calmar.reference_metrics.loc["Enhanced Brown (winner)", "cagr_pct"])
+    )
+    assert calmar.objective is b.Objective.CALMAR  # default

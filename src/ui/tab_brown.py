@@ -40,9 +40,9 @@ def _load_inputs() -> b.BrownInputs:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def _run(tax_rate: float, cost_rate: float) -> b.BrownResult:
+def _run(tax_rate: float, cost_rate: float, objective: str) -> b.BrownResult:
     cfg = dataclasses.replace(b.load_brown_config(), tax_rate=tax_rate, cost_rate=cost_rate)
-    return b.run_brown(cfg, _load_inputs())
+    return b.run_brown(cfg, _load_inputs(), objective=b.Objective(objective))
 
 
 def _next_trade(rule: b.Rebalance, today: pd.Timestamp) -> str:
@@ -153,11 +153,12 @@ def render() -> None:
         "parts. This **enhanced** version tilts the mix towards the assets favoured by the "
         "current Gave-Darcet quadrant (Tab 3) and avoids the ones it penalises — never gold and "
         "long bonds together. Thousands of variants (weights, rebalancing rule) are simulated "
-        "on a French taxable account (CTO); the best **Calmar ratio** (CAGR / max drawdown) "
-        "gives the recommended allocation."
+        "on a French taxable account (CTO); the best one for the chosen objective — "
+        "**Calmar ratio** (CAGR / max drawdown, default) or **CAGR** — gives the recommended "
+        "allocation."
     )
     cfg = b.load_brown_config()
-    c1, c2, _ = st.columns([1, 1, 1])
+    c1, c2, c3 = st.columns([1, 1, 1])
     tax_pct = c1.slider(
         "French flat tax (PFU)",
         0.0,
@@ -178,9 +179,17 @@ def render() -> None:
         format="%.2f%%",
         help="All-in cost on a CTO: brokerage fee, EUR/USD conversion and bid-ask spread.",
     )
+    objective = c3.radio(
+        "Pick the winner by",
+        list(b.Objective),
+        index=0,
+        format_func=lambda o: o.label,
+        help="Calmar rewards return per unit of worst loss (smoother ride). CAGR only looks at "
+        "the final return, whatever the drawdowns on the way.",
+    )
     try:
         with st.spinner("Loading ETF prices and simulating every strategy..."):
-            result = _run(round(tax_pct / 100, 4), round(cost_pct / 100, 5))
+            result = _run(round(tax_pct / 100, 4), round(cost_pct / 100, 5), objective.value)
     except (b.BrownConfigError, MacroDataError, ValueError, *TICKER_ERRORS) as exc:
         st.error(f"Could not run the simulation: {exc}")
         return
@@ -191,7 +200,12 @@ def render() -> None:
         f"on the very period it is evaluated on ({result.dates[0]:%b %Y} – "
         f"{result.dates[-1]:%b %Y}), so its past performance overstates what to expect. After "
         "2009 the period is mostly an equity bull market, which flatters the leveraged "
-        "Nasdaq-100 sleeve.",
+        "Nasdaq-100 sleeve."
+        + (
+            " Maximising CAGR ignores the drawdowns: expect deeper losses than the Calmar winner."
+            if result.objective is b.Objective.CAGR
+            else ""
+        ),
         icon="⚠️",
     )
     if result.unobserved:
