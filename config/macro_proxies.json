@@ -8,9 +8,9 @@
       "currency": "USD",
       "proxies": {
         "Equities": ["SPY", "^GSPC"],
-        "Oil": ["USO", "CL=F"],
-        "Gold": ["GLD", "GC=F"],
-        "Bonds": ["IEF", "TLT"]
+        "Oil": ["CL=F", "USO"],
+        "Gold": ["GC=F", "GLD"],
+        "Bonds": ["VFITX", "IEF"]
       }
     },
     "Eurozone": {

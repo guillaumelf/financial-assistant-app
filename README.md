@@ -1,10 +1,11 @@
-# Equity Decision Support & Macro Regime App
+# Investment Decision Support & Macro Regime App
 
 Streamlit app for equity decision support, built on Yahoo Finance data:
 
 - **🏆 Quality Screener** — ROIC, FCF / operating / net margins, margin trend, Net Debt / EBITDA → Quality Score (0–100), filters and fundamental drill-down charts.
 - **🎯 Valuation & Timing** — Opportunity Score (PEG, P/E vs. true historical P/E, regression-channel Z-score, upside, RSI, Sharpe) and multi-period regression channels (default 5y / 3y / 1y / 6mo, configurable).
 - **🧭 Macro Quadrants** — Gave-Darcet 4-quadrant regime (Equities/Oil vs. Gold/Bonds, 7-year moving average) for the United States, Eurozone and Global.
+- **🛡️ Enhanced Brown Portfolio** — Harry Browne's Permanent Portfolio made regime-aware: hundreds of quadrant-based ETF weightings (Nasdaq-100 x2, S&P 500, gold, 10-year US Treasuries, world energy, T-bills; never gold and long bonds together; fixed or coordinate-driven weights; monthly, quarterly, yearly, on-regime-change or target-move (> 5 / 10 pts) rebalancing) are backtested since 2007 (incl. the 2008 crisis) against the S&P 500 after trading costs and the French flat tax (adjustable sliders), and the best Calmar ratio gives today's recommended allocation.
 - **🤖 Sidebar AI agent** — cloud model via [OpenRouter](https://openrouter.ai) (free models by default) with automatic fallback to a local [Ollama](https://ollama.com) model, with tool calling: screener snapshots, single-ticker analysis, macro regime, Yahoo news, price-move diagnosis, web search (DuckDuckGo via MCP), and session-only watchlist changes.
 
 Stock universes: **Personal Watchlist** (editable, saved in `config/user_watchlist.json`), **S&P 100** and **Euro Stoxx 50** (scraped from Wikipedia, with local fallback).
@@ -145,7 +146,8 @@ Project layout and functional specifications: see [`CLAUDE.md`](CLAUDE.md).
 | `config/watchlists.json` | Default personal watchlist + S&P 100 / Euro Stoxx 50 fallback snapshots |
 | `config/user_watchlist.json` | Your saved watchlist (git-ignored, created from the UI) |
 | `config/macro_proxies.json` | Yahoo Finance proxies per region (single currency per region) and quadrant asset guidance |
+| `config/brown_portfolio.json` | Enhanced Brown Portfolio: ETFs, per-quadrant priority/remainder templates, assets to avoid, fixed & dynamic weight grids, rebalancing rules, default costs and tax |
 | `config/mcp_servers.json` | MCP servers available to the agent |
 | `config/llm_providers.json` | Default provider, OpenRouter default/fallback models, context and reasoning settings |
 
-> Educational decision-support tool — not investment advice. Data: Yahoo Finance via `yfinance`.
+> Educational decision-support tool — not investment advice. Data: Yahoo Finance via `yfinance`; US CPI from [FRED](https://fred.stlouisfed.org/series/CPIAUCSL) (inflation curve of the Enhanced Brown Portfolio).
