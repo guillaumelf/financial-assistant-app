@@ -400,3 +400,16 @@ def test_inflation_curve_starts_at_capital(market):
     assert curve.iloc[-1] == pytest.approx(CFG.initial_capital * cpi.iloc[-2] / 100)
     assert len(curve) == len(cpi) - 1
     assert b.run_brown(CFG, market).inflation() is None  # no CPI data: no curve
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ([59.5, 25.5, 10.5, 4.5, 0.0], [60, 26, 10, 4, 0]),
+        ([40.0, 36.0, 24.0], [40, 36, 24]),
+        ([33.4, 33.3, 33.3], [34, 33, 33]),
+    ],
+)
+def test_round_percentages_keeps_the_total(values, expected):
+    rounded = b.round_percentages(values)
+    assert rounded.tolist() == expected and rounded.sum() == 100

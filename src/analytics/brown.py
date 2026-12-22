@@ -780,6 +780,17 @@ def run_brown(
     )
 
 
+def round_percentages(values: Sequence[float]) -> np.ndarray:
+    """Whole percentages that still add up to the rounded total (largest remainder), so a
+    displayed allocation always sums to 100%."""
+    raw = np.asarray(values, dtype=float)
+    floors = np.floor(raw)
+    missing = round(float(raw.sum() - floors.sum()))
+    order = np.argsort(-(raw - floors), kind="stable")
+    floors[order[:missing]] += 1
+    return floors.astype(int)
+
+
 def regime_counts(regimes: pd.DataFrame) -> pd.Series:
     """Months spent in each quadrant over the simulation window."""
     counts = pd.Series([Quadrant(q).value for q in regimes["quadrant"]]).value_counts()

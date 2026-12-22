@@ -87,7 +87,7 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
             legendgroup=name,
             showlegend=False,
             line={"color": color, "width": DRAWDOWN_WIDTH},
-            hovertemplate=f"{name}: %{{y:.1f}}%<extra></extra>",
+            hovertemplate=f"{name}: %{{y:.0f}}%<extra></extra>",
             row=2,
             col=1,
         )
@@ -159,7 +159,7 @@ def plot_strategy_cloud(result: b.BrownResult) -> go.Figure:
             },
             customdata=np.column_stack([part["rank"], part["strategy"], part["calmar"]]),
             hovertemplate=(
-                "#%{customdata[0]} · %{customdata[1]}<br>CAGR %{y:.1f}% · Max DD %{x:.1f}%"
+                "#%{customdata[0]} · %{customdata[1]}<br>CAGR %{y:.0f}% · Max DD %{x:.0f}%"
                 "<br>Calmar %{customdata[2]:.2f}<extra></extra>"
             ),
         )
@@ -185,7 +185,7 @@ def plot_strategy_cloud(result: b.BrownResult) -> go.Figure:
                 "color": color,
                 "line": {"color": t.TEXT_PRIMARY, "width": 1},
             },
-            hovertemplate=f"{name}<br>CAGR %{{y:.1f}}% · Max DD %{{x:.1f}}%<extra></extra>",
+            hovertemplate=f"{name}<br>CAGR %{{y:.0f}}% · Max DD %{{x:.0f}}%<extra></extra>",
         )
     t.base_layout(fig, "All simulated strategies: return vs worst drawdown", height=560)
     fig.update_layout(hovermode="closest")
@@ -204,6 +204,8 @@ def plot_quadrant_weights(result: b.BrownResult) -> go.Figure:
     """Winner's target weights per quadrant (100% stacked bars, fixed asset colours)."""
     cfg = result.cfg
     table = result.weights_table() * 100
+    # Whole percentages, each row still summing to 100%.
+    table[:] = np.vstack([b.round_percentages(row) for row in table.to_numpy()])
     unobserved = {q.value for q in result.unobserved}
     rows = [f"{name}*" if name.split(" — ")[0] in unobserved else name for name in table.index]
     fig = go.Figure()
@@ -221,7 +223,7 @@ def plot_quadrant_weights(result: b.BrownResult) -> go.Figure:
             text=[f"{v:.0f}%" if v >= 8 else "" for v in values],
             textposition="inside",
             insidetextfont={"color": t.SURFACE},
-            hovertemplate=f"{cfg.labels[key]}: %{{x:.1f}}%<extra>%{{y}}</extra>",
+            hovertemplate=f"{cfg.labels[key]}: %{{x:.0f}}%<extra>%{{y}}</extra>",
         )
     title = "Winning strategy: target weights by quadrant"
     if unobserved:
@@ -241,6 +243,7 @@ def plot_quadrant_weights(result: b.BrownResult) -> go.Figure:
 
 def plot_recommendation(reco: pd.DataFrame, keys_by_label: dict[str, str]) -> go.Figure:
     """Today's recommended weights (non-zero only), largest first."""
+    reco = reco.assign(weight_pct=b.round_percentages(reco["weight_pct"]))  # sums to 100
     held = reco[reco["weight_pct"] > 0].sort_values("weight_pct")
     if held.empty:
         return t.empty_figure("No allocation")
@@ -251,10 +254,10 @@ def plot_recommendation(reco: pd.DataFrame, keys_by_label: dict[str, str]) -> go
             x=held["weight_pct"],
             orientation="h",
             marker={"color": colors, "line": {"color": t.SURFACE, "width": 2}},
-            text=[f"{v:.1f}%" for v in held["weight_pct"]],
+            text=[f"{v:.0f}%" for v in held["weight_pct"]],
             textposition="outside",
             textfont={"color": t.TEXT_PRIMARY},
-            hovertemplate="%{y}: %{x:.1f}%<extra></extra>",
+            hovertemplate="%{y}: %{x:.0f}%<extra></extra>",
             showlegend=False,
         )
     )
