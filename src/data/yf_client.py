@@ -241,6 +241,25 @@ def fetch_price_history(ticker: str, period: str = "10y") -> pd.DataFrame:
 
 
 @st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+def fetch_trading_history(ticker: str) -> pd.DataFrame:
+    """Full daily history for trading simulations: ``Close`` (split-adjusted, the price
+    actually paid), ``Adj Close`` (dividends reinvested) and cash ``Dividends`` per share on
+    their ex-date. Timezone-naive index."""
+    hist = with_retry(
+        lambda: yf.Ticker(ticker).history(period="max", auto_adjust=False, actions=True)
+    )
+    if hist is None or hist.empty or "Close" not in hist.columns:
+        raise DataUnavailableError(f"{ticker}: no price history")
+    hist = flatten_columns(hist)
+    if "Adj Close" not in hist.columns:
+        hist["Adj Close"] = hist["Close"]
+    if "Dividends" not in hist.columns:
+        hist["Dividends"] = 0.0
+    out = hist[["Close", "Adj Close", "Dividends"]].dropna(subset=["Close"])
+    return _naive_index(out).sort_index()
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
 def download_closes(tickers: tuple[str, ...], period: str = "max") -> pd.DataFrame:
     """Batch-download daily adjusted closes for several tickers (one column per ticker).
 

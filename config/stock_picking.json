@@ -1,0 +1,48 @@
+{
+  "_comment": "Stock Picking Quality/Value: monthly DCA of 'monthly_contribution' USD. Passive = S&P 500 (benchmark, accumulating ETF). Active = quality pool bought only when a stock sits in the lower part of its trailing regression channel ('channel_days' trading days, linear fit on adjusted closes) AND its RSI ('rsi_window', simple means) crosses back above 'rsi_threshold' (bullish reversal); all available cash is spent at the next close, spread to keep the portfolio as equal-weighted as possible; never sell. Idle cash earns the 'cash_proxy' return (taxed). Dividends are paid in cash, net of the French flat tax, and reinvested by the strategy. Fees follow Interactive Brokers Pro 'Tiered' pricing (monthly volume tiers, minimum and maximum per order, third-party fees) plus an FX conversion fee for non-USD stocks.",
+  "default_pool": {
+    "AAPL": "Apple",
+    "GOOGL": "Alphabet A",
+    "NVDA": "Nvidia",
+    "AMZN": "Amazon",
+    "META": "Meta",
+    "MSFT": "Microsoft",
+    "AVGO": "Broadcom",
+    "V": "Visa",
+    "MA": "Mastercard",
+    "BKNG": "Booking"
+  },
+  "benchmark": "SPY",
+  "cash_proxy": "BIL",
+  "monthly_contribution": 1000,
+  "tax_rate": 0.314,
+  "channel_days": 756,
+  "rsi_window": 14,
+  "rsi_threshold": 30,
+  "min_order_usd": 10,
+  "default_years": 10,
+  "strategies": [
+    {"key": "lower_1std", "label": "Quality below -1 std", "std": 1},
+    {"key": "lower_2std", "label": "Quality below -2 std", "std": 2}
+  ],
+  "fees": {
+    "_comment": "IBKR Pro Tiered (interactivebrokers.com/en/pricing/commissions-stocks.php, checked 2026-12). 'tiers' = [monthly volume upper bound (shares for per_share, trade value in local currency for pct_value), rate]; null = no upper bound. Third-party fees are passed through on Tiered pricing: clearing (NSCC/DTC 0.0002) + typical exchange fee for a marketable order (~0.003) per US share, NYSE/FINRA pass-through on the commission. Other currencies use the EUR schedule in their own currency.",
+    "USD": {
+      "kind": "per_share",
+      "tiers": [[300000, 0.0035], [3000000, 0.002], [20000000, 0.0015], [100000000, 0.001], [null, 0.0005]],
+      "min_per_order": 0.35,
+      "max_pct_of_value": 0.01,
+      "third_party_per_share": 0.0032,
+      "pass_through_pct_of_commission": 0.000735
+    },
+    "EUR": {
+      "kind": "pct_value",
+      "tiers": [[50000000, 0.0005], [100000000, 0.0003], [500000000, 0.0002], [null, 0.00015]],
+      "min_per_order": 1.25,
+      "max_pct_of_value": 0.005,
+      "third_party_per_share": 0.0,
+      "pass_through_pct_of_commission": 0.0
+    },
+    "fx": {"pct_of_value": 0.00002, "min_usd": 2.0}
+  }
+}
