@@ -10,6 +10,9 @@ favoured by the current macro quadrant (Tab 3's regime, point-in-time) and, abov
 * Inflationary bust    -> priority world energy / T-bills mix (+ gold), no long bonds.
 * Deflationary bust    -> priority long bonds (+ cash), no gold.
 * Gold and long bonds are never held at the same time.
+* Gold also depends on the real 10-year rate (nominal 10y yield minus CPI inflation): the
+  grid tests holding it unconditionally, only while the real rate falls, or only while it
+  is low; when gold is filtered out its weight goes to T-bills.
 
 Each quadrant's weights are parameterised (priority share, two-asset mix ratio); every
 combination is simulated with monthly rebalancing and the winner (max Calmar ratio:
@@ -26,6 +29,7 @@ import itertools
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +45,7 @@ from src.analytics.macro_quadrants import (
     ma_window_days,
     resolve_region_proxies,
 )
+from src.data.fred_client import fetch_fred_series
 from src.data.yf_client import download_closes
 
 BROWN_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "brown_portfolio.json"
@@ -56,6 +61,42 @@ SHORT_NAMES = {
 
 class BrownConfigError(ValueError):
     """Invalid ``brown_portfolio.json`` (weights, exclusions, unknown assets)."""
+
+
+class GoldFilter(StrEnum):
+    """When gold may be held, based on the real 10-year rate."""
+
+    NONE = "none"  # gold held whenever the quadrant template says so
+    FALLING = "falling"  # only if the real rate is below its level ``lookback_months`` ago
+    LOW = "low"  # only if the real rate is below ``threshold_pct``
+
+
+@dataclass(frozen=True)
+class GoldFilterConfig:
+    nominal_yield_ticker: str = "^TNX"
+    cpi_series: str = "CPIAUCSL"
+    cpi_publication_lag_months: int = 1
+    variants: tuple[GoldFilter, ...] = (GoldFilter.NONE, GoldFilter.FALLING, GoldFilter.LOW)
+    lookback_months: int = 6
+    threshold_pct: float = 1.0
+    redirect_to: str = "CASH"
+
+    def describe(self, variant: GoldFilter) -> str:
+        return {
+            GoldFilter.NONE: "gold whenever the quadrant allows it",
+            GoldFilter.FALLING: (
+                f"gold only while the real 10y rate is lower than {self.lookback_months} "
+                "months earlier"
+            ),
+            GoldFilter.LOW: f"gold only while the real 10y rate is below {self.threshold_pct:g}%",
+        }[variant]
+
+    def short(self, variant: GoldFilter) -> str:
+        return {
+            GoldFilter.NONE: "Gold: always",
+            GoldFilter.FALLING: f"Gold: real rate falling ({self.lookback_months}m)",
+            GoldFilter.LOW: f"Gold: real rate < {self.threshold_pct:g}%",
+        }[variant]
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +138,7 @@ class BrownConfig:
     quadrants: dict[Quadrant, QuadrantTemplate]
     classic_brown: dict[str, float]
     mutually_exclusive: tuple[tuple[str, str], ...] = (("GOLD", "LONG_BONDS"),)
+    gold_filter: GoldFilterConfig | None = None  # None: gold never filtered (no rate data)
 
     @property
     def asset_keys(self) -> list[str]:
@@ -132,9 +174,28 @@ def parse_brown_config(raw: Mapping) -> BrownConfig:
         quadrants=templates,
         classic_brown={k: float(v) for k, v in raw["classic_brown"].items()},
         mutually_exclusive=tuple(tuple(pair) for pair in raw.get("mutually_exclusive", [])),
+        gold_filter=_parse_gold_filter(raw.get("gold_filter")),
     )
     validate_config(cfg)
     return cfg
+
+
+def _parse_gold_filter(raw: Mapping | None) -> GoldFilterConfig | None:
+    if not raw:
+        return None
+    try:
+        variants = tuple(GoldFilter(v) for v in raw.get("variants", [v.value for v in GoldFilter]))
+    except ValueError as exc:
+        raise BrownConfigError(f"gold_filter: {exc}") from exc
+    return GoldFilterConfig(
+        nominal_yield_ticker=str(raw.get("nominal_yield_ticker", "^TNX")),
+        cpi_series=str(raw.get("cpi_series", "CPIAUCSL")),
+        cpi_publication_lag_months=int(raw.get("cpi_publication_lag_months", 1)),
+        variants=variants,
+        lookback_months=int(raw.get("lookback_months", 6)),
+        threshold_pct=float(raw.get("threshold_pct", 1.0)),
+        redirect_to=str(raw.get("redirect_to", "CASH")),
+    )
 
 
 def load_brown_config(path: Path = BROWN_CONFIG_PATH) -> BrownConfig:
@@ -161,6 +222,14 @@ def validate_config(cfg: BrownConfig) -> None:
             raise BrownConfigError("priority_shares must be in (0, 1]")
         if not all(0 <= m <= 1 for m in tpl.mix_options):
             raise BrownConfigError(f"{quadrant.value}: mix_options must be in [0, 1]")
+    gf = cfg.gold_filter
+    if gf is not None:
+        if "GOLD" not in cfg.assets or gf.redirect_to not in cfg.assets:
+            raise BrownConfigError("gold_filter needs GOLD and its redirect_to asset")
+        if gf.redirect_to in {x for pair in cfg.mutually_exclusive for x in pair}:
+            raise BrownConfigError("gold_filter.redirect_to cannot be an exclusive asset")
+        if GoldFilter.NONE not in gf.variants or gf.lookback_months < 1:
+            raise BrownConfigError("gold_filter: variants must include 'none', lookback >= 1")
 
 
 @dataclass(frozen=True)
@@ -169,6 +238,7 @@ class StrategySpec:
 
     priority: tuple[float, ...]  # per quadrant, in ``QUADRANTS`` order
     mix: tuple[float, ...]
+    gold_filter: GoldFilter = GoldFilter.NONE
 
     def weights(self, cfg: BrownConfig) -> np.ndarray:
         """Weight matrix ``(quadrant, asset)`` in ``QUADRANTS`` x ``cfg.asset_keys`` order."""
@@ -181,6 +251,17 @@ class StrategySpec:
                 out[qi, keys.index(asset)] = w
         return out
 
+    def state_weights(self, cfg: BrownConfig) -> np.ndarray:
+        """``(2Q, A)``: rows ``0..Q-1`` = quadrant weights, rows ``Q..2Q-1`` = the same with
+        gold moved to the filter's redirect asset (gold filtered out by the real rate)."""
+        normal = self.weights(cfg)
+        blocked = normal.copy()
+        if cfg.gold_filter is not None and "GOLD" in cfg.assets:
+            gold = cfg.asset_keys.index("GOLD")
+            blocked[:, cfg.asset_keys.index(cfg.gold_filter.redirect_to)] += blocked[:, gold]
+            blocked[:, gold] = 0.0
+        return np.vstack([normal, blocked])
+
     def label(self) -> str:
         parts = []
         for qi, quadrant in enumerate(QUADRANTS):
@@ -188,6 +269,8 @@ class StrategySpec:
             if self.mix[qi] != 1.0:
                 text += f" ({self.mix[qi]:.0%}/{1 - self.mix[qi]:.0%})"
             parts.append(text)
+        if self.gold_filter is not GoldFilter.NONE:
+            parts.append(f"gold filter: {self.gold_filter.value}")
         return " | ".join(parts)
 
 
@@ -218,11 +301,14 @@ def restrict_to_observed(
 
 
 def strategy_grid(cfg: BrownConfig) -> list[StrategySpec]:
-    """Cartesian product of priority shares (per quadrant) and mix options (per quadrant)."""
+    """Cartesian product of priority shares and mix options (per quadrant) and gold-filter
+    variants. Unfiltered strategies come first, so they win exact ties."""
     shares = [cfg.priority_shares] * len(QUADRANTS)
     mixes = [cfg.quadrants[q].mix_options for q in QUADRANTS]
+    variants = cfg.gold_filter.variants if cfg.gold_filter else (GoldFilter.NONE,)
     return [
-        StrategySpec(tuple(p), tuple(m))
+        StrategySpec(tuple(p), tuple(m), f)
+        for f in variants
         for p in itertools.product(*shares)
         for m in itertools.product(*mixes)
     ]
@@ -251,14 +337,64 @@ def month_end_closes(closes: pd.DataFrame) -> pd.DataFrame:
     return filled.groupby(filled.index.to_period("M")).tail(1)
 
 
+NOMINAL_COL, CPI_COL, REAL_COL, REAL_PREV_COL = (
+    "nominal_10y_pct",
+    "cpi_yoy_pct",
+    "real_10y_pct",
+    "real_10y_prev_pct",
+)
+
+
+def monthly_real_rates(
+    nominal_yield: pd.Series, cpi: pd.Series, lag_months: int, lookback_months: int
+) -> pd.DataFrame:
+    """Point-in-time real 10-year rate per calendar month (``PeriodIndex``).
+
+    ``nominal_yield``: daily 10y yield in % (last close of the month is used, so the current
+    month is a partial month). ``cpi``: monthly CPI index (FRED observation dates). The CPI of
+    month *m* is published during month *m + lag*, so it only counts from then on; a missing
+    print (e.g. a US government shutdown) keeps the last known inflation.
+    """
+    nominal = nominal_yield.dropna()
+    nominal = nominal.groupby(nominal.index.to_period("M")).last()
+    cpi_m = cpi.dropna()
+    cpi_m.index = pd.DatetimeIndex(cpi_m.index).to_period("M")
+    cpi_m = cpi_m.reindex(pd.period_range(cpi_m.index.min(), cpi_m.index.max(), freq="M"))
+    yoy = (cpi_m / cpi_m.shift(12) - 1.0) * 100
+    yoy.index = yoy.index + lag_months  # month when the print is known
+    months = nominal.index
+    yoy = yoy.reindex(yoy.index.union(months)).ffill().reindex(months)
+    out = pd.DataFrame({NOMINAL_COL: nominal, CPI_COL: yoy})
+    out[REAL_COL] = out[NOMINAL_COL] - out[CPI_COL]
+    out[REAL_PREV_COL] = out[REAL_COL].shift(lookback_months)
+    return out
+
+
+def gold_blocked(
+    rates: pd.DataFrame | None, variant: GoldFilter, gf: GoldFilterConfig | None
+) -> np.ndarray:
+    """``(T,)`` True where the variant keeps gold out (unknown rate -> gold not filtered)."""
+    if rates is None or gf is None or variant is GoldFilter.NONE:
+        n = 0 if rates is None else len(rates)
+        return np.zeros(n, dtype=bool)
+    real = rates[REAL_COL].to_numpy(dtype=float)
+    if variant is GoldFilter.FALLING:
+        prev = rates[REAL_PREV_COL].to_numpy(dtype=float)
+        with np.errstate(invalid="ignore"):
+            return np.isfinite(real) & np.isfinite(prev) & (real >= prev)
+    with np.errstate(invalid="ignore"):
+        return np.isfinite(real) & (real >= gf.threshold_pct)
+
+
 @dataclass(frozen=True)
 class BrownInputs:
-    """Aligned monthly inputs: ``closes`` and ``regimes`` share the same month-end index."""
+    """Aligned monthly inputs: ``closes``, ``regimes`` (and ``rates``) share one index."""
 
     closes: pd.DataFrame  # columns = asset keys + "BENCHMARK"
     regimes: pd.DataFrame  # X_COL, Y_COL, quadrant
     daily_regime: pd.Series  # latest daily (X, Y, quadrant) for today's recommendation
     proxies: dict[str, str]
+    rates: pd.DataFrame | None = None  # nominal 10y, CPI YoY, real 10y (+ lookback value)
 
 
 def align_inputs(
@@ -266,9 +402,11 @@ def align_inputs(
     benchmark_close: pd.Series,
     ratios: pd.DataFrame,
     proxies: dict[str, str],
+    rates: pd.DataFrame | None = None,
 ) -> BrownInputs:
     """Keep months where the regime and every asset price are known (start = first such
-    month-end). Months are keyed by calendar month, dated by the asset month-end close."""
+    month-end). Months are keyed by calendar month, dated by the asset month-end close.
+    ``rates`` (from :func:`monthly_real_rates`, ``PeriodIndex``) is aligned the same way."""
     closes = month_end_closes(
         pd.concat([asset_closes, benchmark_close.rename("BENCHMARK")], axis=1)
     )
@@ -285,7 +423,12 @@ def align_inputs(
         raise ValueError("Missing asset prices after the start month")
     month_end = month_end_closes(asset_closes).index
     stamp = pd.Series(month_end, index=month_end.to_period("M"))
-    closes.index = regimes.index = pd.DatetimeIndex(stamp.reindex(closes.index).to_numpy())
+    periods = closes.index
+    if rates is not None:
+        rates = rates.reindex(periods)
+    closes.index = regimes.index = pd.DatetimeIndex(stamp.reindex(periods).to_numpy())
+    if rates is not None:
+        rates.index = closes.index
     xy = ratios[[X_COL, Y_COL]].dropna().iloc[-1]
     daily = pd.Series(
         {
@@ -295,7 +438,7 @@ def align_inputs(
             "quadrant": classify_quadrant(xy[X_COL], xy[Y_COL]),
         }
     )
-    return BrownInputs(closes, regimes, daily, proxies)
+    return BrownInputs(closes, regimes, daily, proxies, rates)
 
 
 def load_brown_inputs(cfg: BrownConfig) -> BrownInputs:
@@ -303,10 +446,23 @@ def load_brown_inputs(cfg: BrownConfig) -> BrownInputs:
     macro_cfg = load_macro_config()
     resolved = resolve_region_proxies(cfg.region, macro_cfg)
     ratios = compute_ratios(resolved.closes, ma_window_days(macro_cfg))
-    tickers = tuple(dict.fromkeys([*cfg.assets.values(), cfg.benchmark]))
+    gf = cfg.gold_filter
+    extra = [gf.nominal_yield_ticker] if gf else []
+    tickers = tuple(dict.fromkeys([*cfg.assets.values(), cfg.benchmark, *extra]))
     raw = download_closes(tickers, "max")
     asset_closes = pd.DataFrame({k: raw[t] for k, t in cfg.assets.items()})
-    return align_inputs(asset_closes, raw[cfg.benchmark], ratios, dict(resolved.tickers))
+    rates = None
+    if gf is not None:
+        rates = monthly_real_rates(
+            raw[gf.nominal_yield_ticker],
+            fetch_fred_series(gf.cpi_series),
+            gf.cpi_publication_lag_months,
+            gf.lookback_months,
+        )
+    proxies = dict(resolved.tickers)
+    if gf is not None:
+        proxies |= {"10y yield": gf.nominal_yield_ticker, "CPI (FRED)": gf.cpi_series}
+    return align_inputs(asset_closes, raw[cfg.benchmark], ratios, proxies, rates)
 
 
 # ---------------------------------------------------------------------------
@@ -401,6 +557,15 @@ class BrownResult:
     def winner_spec(self) -> StrategySpec:
         return self.specs[self.winner]
 
+    def gold_blocked_path(self, index: int | None = None) -> np.ndarray:
+        spec = self.specs[self.winner if index is None else index]
+        blocked = gold_blocked(self.inputs.rates, spec.gold_filter, self.cfg.gold_filter)
+        return blocked if len(blocked) else np.zeros(len(self.dates), dtype=bool)
+
+    def gold_blocked_now(self) -> bool:
+        """Does the winner's gold filter keep gold out today (latest, partial month)?"""
+        return bool(self.gold_blocked_path()[-1])
+
     def winner_weights(self) -> pd.DataFrame:
         """Winner's target weights, quadrant x asset label (fractions)."""
         w = self.winner_spec().weights(self.cfg)
@@ -412,8 +577,9 @@ class BrownResult:
 
     def allocation_history(self) -> pd.DataFrame:
         """Target weights of the winner at each month-end (labels as columns)."""
-        w = self.winner_spec().weights(self.cfg)
-        idx = [QUADRANTS.index(Quadrant(q)) for q in self.inputs.regimes["quadrant"]]
+        w = self.winner_spec().state_weights(self.cfg)
+        idx = np.array([QUADRANTS.index(Quadrant(q)) for q in self.inputs.regimes["quadrant"]])
+        idx = idx + len(QUADRANTS) * self.gold_blocked_path()
         return pd.DataFrame(
             w[idx], index=self.dates, columns=[self.cfg.labels[k] for k in self.cfg.asset_keys]
         )
@@ -421,7 +587,8 @@ class BrownResult:
     def recommendation(self) -> pd.DataFrame:
         """Today's allocation: winner weights for the latest *daily* quadrant."""
         quadrant = Quadrant(self.inputs.daily_regime["quadrant"])
-        w = self.winner_spec().weights(self.cfg)[QUADRANTS.index(quadrant)]
+        row = QUADRANTS.index(quadrant) + len(QUADRANTS) * self.gold_blocked_now()
+        w = self.winner_spec().state_weights(self.cfg)[row]
         keys = self.cfg.asset_keys
         rows = [
             {"asset": self.cfg.labels[k], "ticker": self.cfg.assets[k], "weight_pct": w[i] * 100}
@@ -455,14 +622,21 @@ def run_brown(
 
     observed = {int(i) for i in regime_idx[:-1]}  # regimes that actually drove a month
     specs = restrict_to_observed(specs, cfg, observed)
-    weights = np.stack([s.weights(cfg) for s in specs])
-    paths = simulate_weights(weights, regime_idx, returns, cfg.cost_rate)
+    if inputs.rates is None:
+        specs = [s for s in specs if s.gold_filter is GoldFilter.NONE]
+    paths = np.empty((len(specs), n))
+    for variant in dict.fromkeys(s.gold_filter for s in specs):
+        members = [i for i, s in enumerate(specs) if s.gold_filter is variant]
+        blocked = gold_blocked(inputs.rates, variant, cfg.gold_filter)
+        state = regime_idx + len(QUADRANTS) * (blocked if len(blocked) else 0)
+        weights = np.stack([specs[i].state_weights(cfg) for i in members])
+        paths[members] = simulate_weights(weights, state, returns, cfg.cost_rate)
 
     dates = pd.DatetimeIndex(closes.index)
     cash = returns[:, cfg.asset_keys.index("CASH")] if "CASH" in cfg.asset_keys else np.zeros(n - 1)
     metrics = path_metrics(paths, dates, cash)
     metrics.insert(0, "strategy", [s.label() for s in specs])
-    order = metrics.sort_values(["calmar", "cagr_pct"], ascending=False).index
+    order = metrics.sort_values(["calmar", "cagr_pct"], ascending=False, kind="stable").index
     winner = int(order[0])
     metrics = metrics.loc[order].reset_index(names="id")
     metrics.insert(1, "rank", np.arange(1, len(metrics) + 1))

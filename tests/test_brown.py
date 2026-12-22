@@ -25,15 +25,16 @@ Q = list(b.QUADRANTS)
 def test_shipped_config_respects_every_rule_for_every_grid_point():
     gold, bonds = CFG.asset_keys.index("GOLD"), CFG.asset_keys.index("LONG_BONDS")
     grid = b.strategy_grid(CFG)
-    assert len(grid) == 4**4 * 3 * 3
+    assert len(grid) == 4**4 * 3 * 3 * 3  # x 3 gold-filter variants
     for spec in grid:
-        w = spec.weights(CFG)
+        w = spec.state_weights(CFG)  # normal and gold-filtered rows
         assert np.allclose(w.sum(axis=1), 1.0)
         assert (w >= 0).all()
         assert not ((w[:, gold] > 0) & (w[:, bonds] > 0)).any()  # never gold AND long bonds
         for qi, quadrant in enumerate(Q):
             for asset in CFG.quadrants[quadrant].avoid:
                 assert w[qi, CFG.asset_keys.index(asset)] == 0.0
+                assert w[qi + 4, CFG.asset_keys.index(asset)] == 0.0
 
 
 def test_quadrant_priorities_match_the_user_rules():
@@ -82,7 +83,7 @@ def test_restrict_to_observed_collapses_unvisited_quadrants():
     grid = b.strategy_grid(CFG)
     observed = {0, 1, 2}  # deflationary bust never seen
     kept = b.restrict_to_observed(grid, CFG, observed)
-    assert len(kept) == 4**3 * 3 * 3
+    assert len(kept) == 4**3 * 3 * 3 * 3
     d_priority, _ = b.default_spec_values(CFG)
     assert {s.priority[3] for s in kept} == {d_priority[3]}
     assert "D-Bust 70%" in kept[0].label() and "I-Bust" in kept[0].label()
@@ -167,7 +168,9 @@ def test_align_inputs_starts_when_everything_is_known_and_keeps_partial_month():
 
 
 def synthetic_inputs(
-    quadrants: list[Quadrant], asset_returns: dict[str, list[float]]
+    quadrants: list[Quadrant],
+    asset_returns: dict[str, list[float]],
+    real_rate: list[float] | None = None,
 ) -> b.BrownInputs:
     dates = pd.date_range("2015-01-31", periods=len(quadrants), freq="ME")
     closes = pd.DataFrame(index=dates)
@@ -179,7 +182,18 @@ def synthetic_inputs(
     daily = pd.Series(
         {"date": dates[-1], X_COL: -1.0, Y_COL: 1.0, "quadrant": Quadrant.INFLATIONARY_BUST}
     )
-    return b.BrownInputs(closes, regimes, daily, {})
+    rates = None
+    if real_rate is not None:
+        real = pd.Series(real_rate, index=dates)
+        rates = pd.DataFrame(
+            {
+                b.NOMINAL_COL: real + 2.0,
+                b.CPI_COL: 2.0,
+                b.REAL_COL: real,
+                b.REAL_PREV_COL: real.shift(CFG.gold_filter.lookback_months),
+            }
+        )
+    return b.BrownInputs(closes, regimes, daily, {}, rates)
 
 
 def test_run_brown_ranks_by_calmar_and_recommends_for_todays_quadrant():
@@ -222,3 +236,87 @@ def test_run_brown_ranks_by_calmar_and_recommends_for_todays_quadrant():
 def test_run_brown_needs_a_year_of_data():
     with pytest.raises(ValueError, match="13 month-ends"):
         b.run_brown(CFG, synthetic_inputs([Quadrant.INFLATIONARY_BOOM] * 6, {}))
+
+
+# ---------------------------------------------------------------------------
+# Real-rate gold filter
+# ---------------------------------------------------------------------------
+
+
+def test_state_weights_move_gold_to_cash_when_filtered():
+    spec = b.StrategySpec((0.7,) * 4, (1.0, 0.5, 0.5, 1.0), b.GoldFilter.FALLING)
+    w = spec.state_weights(CFG)
+    gold, cash = CFG.asset_keys.index("GOLD"), CFG.asset_keys.index("CASH")
+    ib = b.QUADRANTS.index(Quadrant.INFLATIONARY_BOOM)
+    assert w[ib, gold] == pytest.approx(0.35)
+    assert w[ib + 4, gold] == 0.0
+    assert w[ib + 4, cash] == pytest.approx(w[ib, cash] + 0.35)
+    assert "gold filter: falling" in spec.label()
+
+
+def test_monthly_real_rates_use_published_cpi_and_skip_missing_prints():
+    days = pd.bdate_range("2023-01-02", "2024-06-14")
+    nominal = pd.Series(4.0, index=days)
+    cpi_months = pd.date_range("2022-01-01", "2024-05-01", freq="MS")
+    cpi = pd.Series(100.0 * 1.03 ** (np.arange(len(cpi_months)) / 12), index=cpi_months)
+    cpi.loc["2023-12-01"] = 130.0  # inflation spike printed for December 2023
+    cpi = cpi.drop(pd.Timestamp("2024-02-01"))  # missing print (shutdown)
+    rates = b.monthly_real_rates(nominal, cpi, lag_months=1, lookback_months=6)
+    yoy_dec = (130.0 / cpi.loc["2022-12-01"] - 1) * 100
+    # December's print is only known in January.
+    assert rates.loc[pd.Period("2023-12", "M"), b.CPI_COL] == pytest.approx(3.0, abs=0.01)
+    assert rates.loc[pd.Period("2024-01", "M"), b.CPI_COL] == pytest.approx(yoy_dec)
+    # February's print is missing: March keeps January's inflation.
+    assert rates.loc[pd.Period("2024-03", "M"), b.CPI_COL] == pytest.approx(
+        rates.loc[pd.Period("2024-02", "M"), b.CPI_COL]
+    )
+    assert rates.index[-1] == pd.Period("2024-06", "M")  # partial current month
+    assert rates[b.REAL_COL].iloc[-1] == pytest.approx(4.0 - rates[b.CPI_COL].iloc[-1])
+    assert rates[b.REAL_PREV_COL].iloc[-1] == pytest.approx(rates[b.REAL_COL].iloc[-7])
+
+
+def test_gold_blocked_variants():
+    gf = CFG.gold_filter
+    rates = pd.DataFrame(
+        {b.REAL_COL: [0.5, 2.0, 1.0, np.nan], b.REAL_PREV_COL: [1.0, 1.0, np.nan, 0.0]}
+    )
+    assert b.gold_blocked(rates, b.GoldFilter.NONE, gf).tolist() == [False] * 4
+    assert b.gold_blocked(rates, b.GoldFilter.FALLING, gf).tolist() == [False, True, False, False]
+    assert b.gold_blocked(rates, b.GoldFilter.LOW, gf).tolist() == [False, True, True, False]
+
+
+def test_filtered_gold_goes_to_cash_in_backtest_and_recommendation():
+    n = 30
+    quadrants = [Quadrant.INFLATIONARY_BOOM] * 15 + [Quadrant.INFLATIONARY_BUST] * 15
+    returns = {"GOLD": [-0.03] * (n - 1), "CASH": [0.003] * (n - 1), "SPX": [0.01] * (n - 1)}
+    real = list(np.linspace(0.0, 3.0, n))  # rising real rate, above 1% at the end
+    res = b.run_brown(CFG, synthetic_inputs(quadrants, returns, real))
+    assert len(res.specs) == 4 * 3 * 4 * 3 * 3
+    assert res.winner_spec().gold_filter is not b.GoldFilter.NONE  # gold only loses here
+    assert res.gold_blocked_now()
+    reco = res.recommendation().set_index("ticker")["weight_pct"]
+    assert reco["GLD"] == 0.0 and reco.sum() == pytest.approx(100.0)
+    assert res.allocation_history()[CFG.labels["GOLD"]].iloc[-1] == 0.0
+
+
+def test_without_rate_data_only_unfiltered_strategies_run():
+    quadrants = [Quadrant.INFLATIONARY_BOOM] * 20
+    res = b.run_brown(CFG, synthetic_inputs(quadrants, {}))
+    assert {s.gold_filter for s in res.specs} == {b.GoldFilter.NONE}
+    assert not res.gold_blocked_now()
+
+
+@pytest.mark.parametrize(
+    ("gold_filter", "message"),
+    [
+        ({"variants": ["none", "sometimes"]}, "gold_filter"),
+        ({"variants": ["falling"]}, "must include 'none'"),
+        ({"redirect_to": "LONG_BONDS"}, "exclusive"),
+        ({"redirect_to": "XYZ"}, "redirect_to"),
+    ],
+)
+def test_invalid_gold_filter_rejected(gold_filter, message):
+    raw = copy.deepcopy(RAW)
+    raw["gold_filter"].update(gold_filter)
+    with pytest.raises(b.BrownConfigError, match=message):
+        b.parse_brown_config(raw)
