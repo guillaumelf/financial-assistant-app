@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Block commits on protected branches, dotenv files and leaked secrets.
+# Enable once per clone with: git config core.hooksPath .githooks
+set -euo pipefail
+
+branch="$(git symbolic-ref --short -q HEAD || true)"
+if [[ "$branch" == "main" || "$branch" == "master" ]]; then
+  echo "pre-commit: committing directly on '$branch' is blocked." >&2
+  echo "  Create a feature branch first: git switch -c feat/my-change" >&2
+  exit 1
+fi
+
+# Dotenv files (local secrets) must never be committed; templates are allowed.
+blocked=""
+while IFS= read -r path; do
+  name="${path##*/}"
+  case "$name" in
+    .env.example | .env.sample | .env.template) ;;
+    .env | .env.* | *.env | .envrc) blocked+="  $path"$'\n' ;;
+  esac
+done < <(git diff --cached --name-only --diff-filter=ACMR)
+
+if [[ -n "$blocked" ]]; then
+  echo "pre-commit: dotenv files are staged (they hold secrets):" >&2
+  printf '%s' "$blocked" >&2
+  echo "  Unstage them with: git restore --staged -- <path>" >&2
+  exit 1
+fi
+
+# Secret scan of the staged diff (gitleaks >= 8.19). CI runs it anyway.
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --staged --no-banner --redact
+else
+  echo "pre-commit: gitleaks not installed, local secret scan skipped (CI still scans)." >&2
+fi

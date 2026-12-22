@@ -119,6 +119,23 @@ uv add <package>                            # runtime dependency
 uv add --dev <package>                      # dev dependency
 ```
 
+### Contribution workflow
+
+`main` is protected by a GitHub ruleset: no direct push, no force push, changes land through
+a pull request once CI is green.
+
+```bash
+git config core.hooksPath .githooks          # once per clone: enable the local git hooks
+git switch -c feat/my-change                 # work on a branch (feat/, fix/, chore/, docs/...)
+git push -u origin feat/my-change            # then open a pull request on GitHub
+```
+
+- **Local hooks** (`.githooks/`): `pre-commit` blocks commits on `main`, staged dotenv files and,
+  if [gitleaks](https://github.com/gitleaks/gitleaks) is installed, leaked secrets;
+  `pre-push` blocks pushes to `main`.
+- **CI** (`.github/workflows/ci.yml`, on every pull request): `ruff check`, `ruff format --check`,
+  `pytest`, and a gitleaks scan of the full git history.
+
 Project layout and functional specifications: see [`CLAUDE.md`](CLAUDE.md).
 
 ## Configuration files
