@@ -188,8 +188,9 @@ def render() -> None:
     st.info(
         f"**In-sample selection.** The winner is picked among {len(result.specs):,} strategies "
         f"on the very period it is evaluated on ({result.dates[0]:%b %Y} – "
-        f"{result.dates[-1]:%b %Y}), so its past performance overstates what to expect. The "
-        "period is a long equity bull market, which flatters the leveraged Nasdaq-100 sleeve.",
+        f"{result.dates[-1]:%b %Y}), so its past performance overstates what to expect. After "
+        "2009 the period is mostly an equity bull market, which flatters the leveraged "
+        "Nasdaq-100 sleeve.",
         icon="⚠️",
     )
     if result.unobserved:

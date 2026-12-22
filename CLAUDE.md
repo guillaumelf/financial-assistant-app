@@ -10,7 +10,7 @@ The application consists of four core analytical views and an interactive, tool-
 1. **Quality Stock Screener** (Fundamental scoring, interactive filtering, and fundamental health charts).
 2. **Valuation & Market Timing Screener** (Opportunity Score table and multi-period Linear Regression Channel plots).
 3. **Macro Economic Quadrants** (Charles Gave & Didier Darcet 4-quadrant framework using Yahoo Finance market ratios across selectable regions).
-4. **Enhanced Brown Portfolio** (quadrant-driven ETF allocation: thousands of weightings and rebalancing rules simulated since ~2013 after costs and French flat tax, compared with the S&P 500; the best Calmar ratio gives today's recommended allocation).
+4. **Enhanced Brown Portfolio** (quadrant-driven ETF allocation: thousands of weightings and rebalancing rules simulated since ~2007 after costs and French flat tax, compared with the S&P 500; the best Calmar ratio gives today's recommended allocation).
 4. **Sidebar AI Agent** (OpenRouter cloud models by default with automatic fallback to local Ollama, dynamic model selection, tool calling to query live ticker/macro data, web research through an MCP web-search server, and context-aware interpretation of current screeners).
 
 ---
@@ -139,7 +139,7 @@ Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadra
   - **Growth / Energy Efficiency Axis (X-axis):** Equity Index divided by Gold (or Energy/Gold proxy). Rising ratio (above its 7-month / 200-day moving average or positive YoY momentum) signals productive growth; falling ratio signals economic contraction / loss of real purchasing power.
   - **Inflation / Currency Debasement Axis (Y-axis):** Gold (or Commodity Index) divided by Long-Term Sovereign Bonds (total-return bond ETF proxy). Rising ratio signals inflationary pressure; falling ratio signals disinflation/deflation.
 - **Regional Yahoo Finance Proxies (configurable in `config/macro_proxies.json`):**
-  - *United States:* Equities = `^GSPC` (or `SPY`), Sovereign Bonds = `IEF` / `TLT`, Gold = `GC=F` (or `GLD`), Cyclical/Commodity confirmation = `HG=F` (Copper) / `CL=F` (WTI).
+  - *United States:* Equities = `SPY` (or `^GSPC`), Oil = `CL=F` (WTI front-month future, tracks the oil price without USO's roll costs; fallback `USO`), Gold = `GC=F` (fallback `GLD`), Sovereign Bonds = `VFITX` (Vanguard Intermediate-Term Treasury fund, since 1991; fallback `IEF`). These long-history proxies start the quadrant (7-year MA) in 2007, so the Enhanced Brown backtest covers 2008.
   - *Eurozone:* Equities = `^STOXX50E` (or `FEZ` / `EZU`), Sovereign Bonds = European Govt Bond ETF available on Yahoo (e.g., `IBGL.L` / `XGLE.DE` with clean fallback), Gold in EUR = `GC=F` adjusted by `EURUSD=X`.
   - *Global:* Equities = `ACWI` / `URTH`, Bonds = `IGOV` / `TLT`, Gold = `GC=F`.
 - **The 4 Quadrants & Asset Allocation Guidance:**
@@ -152,7 +152,7 @@ Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadra
   - Time-series subplots of the two underlying ratios vs. their moving averages, plus a concise summary card stating the **Current Regime** and favored asset classes.
 
 ### 4. Tab 4 — Enhanced Brown Portfolio (`brown.py` & `tab_brown.py`)
-Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each) made regime-aware with the Gave-Darcet quadrant of Tab 3 (United States proxies, read point-in-time at each month-end).
+Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each) made regime-aware with the Gave-Darcet quadrant of Tab 3 (United States proxies, read point-in-time at each month-end; window from ~2007, incl. the 2008 crisis).
 - **Assets (USD ETFs, `config/brown_portfolio.json`):** Nasdaq-100 x2 (`QLD`), S&P 500 (`SPY`), Gold (`GLD`), US Treasuries 7-10y (`IEF`, the 10-year note), MSCI World Energy (`IXC`), T-Bills (`BIL`).
 - **User rules (hard constraints, validated at config load and in tests):**
   - Never gold and long bonds at the same time; never 100% in one asset.
