@@ -2,14 +2,14 @@
 
 ## Project Overview
 This project industrializes an exploratory Jupyter Notebook (`finance.ipynb`) into a clean, modular, production-ready **Streamlit** web application for equity decision support.
-All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**, with one approved exception: US CPI from **FRED** (public CSV, no API key), which Yahoo does not provide — used only to draw the inflation curve of the Enhanced Brown Portfolio. The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
+All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**, with two approved exceptions: US CPI from **FRED** (public CSV, no API key), which Yahoo does not provide — used only to draw the inflation curve of the Enhanced Brown Portfolio; and historical US financial statements from **SEC EDGAR** (XBRL API, no key, `SEC_USER_AGENT` name + e-mail required by the SEC, set by the user in the git-ignored dotenv file) — used only to rebuild point-in-time Quality Scores and the past S&P 100 for the Stock Picking backtest (Yahoo keeps ~4 years of statements; without `SEC_USER_AGENT` the tab falls back to Yahoo). The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
 
 The project environment, dependencies, and command execution are managed strictly with **`uv`** (`pyproject.toml` + `uv.lock`). Do not use raw `pip`, `venv`, or `requirements.txt`.
 
 The application consists of five core analytical views and an interactive, tool-calling **Ollama AI Agent** in the sidebar:
 1. **Quality Stock Screener** (Fundamental scoring, interactive filtering, and fundamental health charts).
 2. **Valuation & Market Timing Screener** (Opportunity Score table and multi-period Linear Regression Channel plots).
-3. **Stock Picking Quality/Value** (monthly DCA backtest: a quality stock pool bought only below its 3-year regression channel's -1/-2 std band once the RSI turns back above 30, never sold, vs. an S&P 500 DCA, with Interactive Brokers fees and French flat tax).
+3. **Stock Picking Quality/Value** (monthly DCA backtest without hindsight: the point-in-time top 20 S&P 100 stocks by Quality Score bought only below their 3-year regression channel's -1/-2 std band once the RSI turns back above 30, sold when their Quality Score falls below 60, vs. an S&P 500 DCA, with Interactive Brokers fees and French flat tax; strategy editable by the user and the agent).
 4. **Macro Economic Quadrants** (Charles Gave & Didier Darcet 4-quadrant framework using Yahoo Finance market ratios across selectable regions).
 5. **Enhanced Brown Portfolio** (quadrant-driven ETF allocation: thousands of weightings and rebalancing rules simulated since ~2007 after costs and French flat tax, compared with the S&P 500; the best Calmar ratio gives today's recommended allocation).
 6. **Sidebar AI Agent** (OpenRouter cloud models by default with automatic fallback to local Ollama, dynamic model selection, tool calling to query live ticker/macro data, web research through an MCP web-search server, and context-aware interpretation of current screeners).
@@ -49,14 +49,18 @@ Maintain strict separation between data acquisition, financial calculations, vis
 ├── src/
 │   ├── data/
 │   │   ├── yf_client.py            # Cached yfinance fetchers, batching/retry logic, MultiIndex cleanup
-│   │   ├── fred_client.py          # Cached FRED CSV fetcher (US CPI only — the one non-Yahoo source)
+│   │   ├── fred_client.py          # Cached FRED CSV fetcher (US CPI only)
+│   │   ├── sec_client.py           # SEC EDGAR XBRL facts & share-count frames (throttled, disk cache)
+│   │   ├── index_history.py        # Point-in-time S&P 500 membership (Wikipedia list + changes)
 │   │   ├── universes.py            # Auto-fetchers for S&P 100 & Euro Stoxx 50 + Personal Watchlist
 │   │   └── parsers.py              # Resilient financial statement row extractors
 │   ├── analytics/
 │   │   ├── quality.py              # Quality Score logic + fundamental metrics + user filter engine
 │   │   ├── opportunity.py          # Opportunity Score table logic + linear regression channel math
 │   │   ├── macro_quadrants.py      # Gave-Darcet 4-quadrant market-ratio calculations & regime detection
-│   │   ├── stock_picking.py        # Quality/Value stock picking: point-in-time signals, DCA backtest
+│   │   ├── stock_picking.py        # Quality/Value stock picking: signals, fees, DCA backtest with sales
+│   │   ├── quality_history.py      # Point-in-time Quality Scores, past S&P 100, daily eligibility
+│   │   ├── picking_strategy.py     # Strategy settings (agent-editable), data plans per universe
 │   │   └── brown.py                # Enhanced Brown Portfolio: strategy grid, monthly backtest, ranking
 │   ├── charts/
 │   │   ├── quality_plots.py        # FCF vs Net Income, Historical ROIC, Price vs Net Income
@@ -70,7 +74,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   │   ├── memory.py               # Context-window budget + running summary of older chat messages
 │   │   ├── mcp_client.py           # MCP stdio client: discovers server tools, converts & executes them
 │   │   ├── prompts.py              # System prompts (tool mode / context-injection mode)
-│   │   ├── picking_tools.py        # Stock picking pool tools (edit the pool, screen by quality criteria)
+│   │   ├── picking_tools.py        # Stock picking strategy tools (read/change strategy, pool, screen)
 │   │   └── tools.py                # Python tools exposed to the LLM (quality, timing, macro, news, performance)
 │   └── ui/
 │       ├── common.py               # Shared UI helpers (progress batches, styled tables, stock picker)
@@ -85,6 +89,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
     ├── test_opportunity.py
     ├── test_macro_quadrants.py
     ├── test_stock_picking.py       # Stock picking engine (signals, IBKR fees, DCA) & charts
+    ├── test_quality_history.py     # Point-in-time scores, S&P history, sell rule, settings
     ├── test_brown*.py               # Brown engine & charts (synthetic markets)
     └── test_agent_*.py             # Agent tools, Ollama loop & MCP client (offline fakes)
 ```
@@ -139,12 +144,15 @@ Provide a selector in the sidebar allowing the user to run screeners on:
 - **Interactive Visualization:**
   - On selecting any ticker, render the **Multi-Period Regression Channel Grid** (default `5y`, `3y`, `1y`, `6mo`; the user can pick 1–4 periods among `10y`…`1mo`) showing Close Price, `MA200`, Linear Regression Trendline (with annualized CAGR % in legend), and `+/- 1 std` and `+/- 2 std` deviation bands.
 
-### 3. Tab 3 — Stock Picking Quality/Value (`stock_picking.py` & `tab_picking.py`)
-Monthly DCA backtest: a quality stock pool bought only on dips vs. a passive S&P 500 DCA (`config/stock_picking.json`).
-- **Pool:** default AAPL, GOOGL, NVDA, AMZN, META, MSFT, AVGO, V, MA, BKNG; the user adds/removes tickers (multiselect, typed Yahoo tickers accepted) or asks the agent to override it, possibly by criteria (universe: S&P 100 by default, Euro Stoxx 50 for Europe, or a given country).
-- **Rules:** every month a fixed deposit (default $1,000, UI input). Passive: buy the S&P 500 (`SPY`, treated as accumulating). Active (one strategy per band): a pool stock is a buy when its adjusted close is at or below the lower **-1 std** (resp. **-2 std**) band of the trailing **3-year** linear regression channel (756 trading days, same maths as Tab 2, recomputed daily with past prices only) **and** its RSI (14d, simple means) crosses back above **30** (falling-knife guard). Executed at the next close with **all** the cash, water-filled towards equal weights with no cap; fractional shares; **never sell**. Cash waiting for a signal earns `BIL` (taxed).
-- **Frictions:** Interactive Brokers Pro **Tiered** fees (monthly volume tiers, min/max per order, pass-through third-party fees; EUR schedule for non-USD stocks, plus an FX conversion fee); dividends paid in cash on the ex-date net of the French flat tax (UI slider, default 31.4%); values are liquidation values.
-- **UI:** pool selector, period slider (month range, default 10 years), tax slider, monthly deposit; hindsight-bias warning; KPI row and scorecard (value if sold, deposited, XIRR, time-weighted max drawdown, cash waiting, buys, fees, taxes); value/drawdown chart (Tab 5 style); composition donuts of the two stock-picking portfolios (colour per ticker, small lines folded into "Other") with a detail table; buy log; today's signals per stock.
+### 3. Tab 3 — Stock Picking Quality/Value (`stock_picking.py`, `quality_history.py`, `picking_strategy.py` & `tab_picking.py`)
+Monthly DCA backtest: quality stocks bought only on dips vs. a passive S&P 500 DCA (`config/stock_picking.json`), **without hindsight bias** by default.
+- **Default selection (`quality_top`):** each day, the buy candidates are the **top 20** stocks of the **point-in-time S&P 100** ranked by Quality Score (then ROIC) with Quality Score **>= 60**, using only the annual reports filed by then. Past S&P 100 = the 100 largest S&P 500 members by market cap at the previous month-end (S&P 500 membership rebuilt from Wikipedia's current list + "Historical components" changes table; market cap = Yahoo month-end close x EDGAR diluted share count, split-adjusted, public 45 days after the quarter). Quality Score = the screener's formula on Yahoo-like annual statements rebuilt from SEC EDGAR 10-K facts, usable the day after the filing (restatements as filed later); banks/insurers (GICS sub-industry) have no ROIC/leverage score. Default period = the longest possible (from the month where >= 80% of the universe has a filed report, ~2010).
+- **Sell rule:** a held line is sold in full at the next close once its known Quality Score falls below the threshold (60); flat tax on the realised gain net of carried-forward losses. A stock leaving the top 20 but still >= 60 is kept, not reinforced. A line whose quote disappears is sold at its last close.
+- **Other settings (UI and agent, session only):** universe `sp100` / `sp500` (point in time) / `eurostoxx50` (today's members, Yahoo data); top N (1-50); min Quality Score; optional entry filters (min ROIC, min earnings growth = net income CAGR over ~4 years, min operating / net / FCF margin, max net debt / EBITDA); RSI turn-up level; channel length (1-5 years); monthly deposit; *Restore default strategy* button. **Manual mode:** the user's own pool (default AAPL, GOOGL, NVDA, AMZN, META, MSFT, AVGO, V, MA, BKNG; multiselect, typed Yahoo tickers accepted), free history (period slider, default 10 years, hindsight-bias warning), same sell rule once scores exist.
+- **Without `SEC_USER_AGENT`** (or for non-US stocks): Yahoo's ~4 annual statements, each assumed public 90 days after the fiscal year-end, and today's index members (survivorship bias, stated in the UI).
+- **Buy rules:** every month a fixed deposit (default $1,000). Passive: buy the S&P 500 (`SPY`, treated as accumulating). Active (one strategy per band): a candidate is a buy when its adjusted close is at or below the lower **-1 std** (resp. **-2 std**) band of the trailing **3-year** linear regression channel (756 trading days, same maths as Tab 2, recomputed daily with past prices only) **and** its RSI (14d, simple means) crosses back above **30** (falling-knife guard). Executed at the next close with **all** the cash, water-filled towards equal weights with no cap; fractional shares. Cash waiting for a signal earns `BIL` (taxed).
+- **Frictions:** Interactive Brokers Pro **Tiered** fees (monthly volume tiers, min/max per order, pass-through third-party fees; EUR schedule for non-USD stocks, plus an FX conversion fee); dividends paid in cash on the ex-date net of the French flat tax (UI slider, default 31.4%); realised gains taxed on sales (losses carried forward); values are liquidation values.
+- **UI:** strategy controls and a one-line strategy summary; data-source notes; period slider; KPI row and scorecard (value if sold, deposited, gain before/after tax, XIRR, time-weighted max drawdown, cash waiting, buys, sells, fees, taxes); value/drawdown chart (Tab 5 style); composition donuts (colour per ticker, small lines folded into "Other") with a detail table; trade log (buys and sells with realised gain and tax); today's buy candidates with their metrics, channel position and RSI.
 
 ### 4. Tab 4 — Macro Quadrants: Charles Gave & Didier Darcet (`macro_quadrants.py` & `tab_quadrants.py`)
 Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadrant macroeconomic framework, with a **Region Selector** (`United States`, `Eurozone`, `Global`).
@@ -193,8 +201,10 @@ Build a persistent assistant in `st.sidebar`:
     - `cross_reference_quality_and_value(min_quality, min_opportunity)`: Intersects both screeners to find high-quality stocks trading at an attractive opportunity score, contextualized against the current macro quadrant.
     - `get_ticker_news(ticker, limit)`: Latest Yahoo Finance news headlines for a ticker (title, publisher, date, summary, URL).
     - `update_session_watchlist(action, tickers)`: Overrides the Personal Watchlist **for the current session only** (`replace` / `add` / `remove` / `reset`, tickers validated on Yahoo). The app then switches to the Personal Watchlist and reloads the screeners; the sidebar offers *Restore* (saved list) and *Save* (persist). A `?` tooltip on the basket selector tells the user about this capability.
-    - `update_stock_picking_pool(action, tickers)`: Replaces / adds / removes tickers of the Stock Picking Quality/Value pool, or resets it to the default, **for the current session only** (tickers validated on Yahoo); the tab re-runs its simulation after the answer.
-    - `screen_quality_stocks(universe, top_n, min_roic, min_earnings_growth, min_quality_score, min_operating_margin, min_net_margin, min_fcf_margin, max_net_debt_ebitda, apply_to_pool)`: Screens a universe — S&P 100 by default, Euro Stoxx 50 for "Europe", or one country (S&P 100 / Euro Stoxx 50 stocks listed there) — by quality criteria (earnings growth = annualised net income growth over the ~4 fiscal years Yahoo provides), ranked by Quality Score then ROIC; `apply_to_pool=true` makes the result the stock picking pool (e.g. "the 10 best stocks with ROIC > 15% and earnings growth > 12%/year").
+    - `get_stock_picking_strategy()`: Current Stock Picking strategy, the changeable settings, filter examples and the last backtest results. For any question about that tab the agent calls it and tells the user it can change the strategy, with 2-3 filter examples (or a manual selection).
+    - `update_stock_picking_strategy(reset, mode, universe, top_n, min_quality_score, min_roic, min_earnings_growth, min_operating_margin, min_net_margin, min_fcf_margin, max_net_debt_ebitda, clear_filters, rsi_threshold, channel_years, monthly_contribution)`: Changes the strategy **for the current session only** (unspecified settings kept, changes chain within a turn); the tab re-runs after the answer.
+    - `update_stock_picking_pool(action, tickers)`: Replaces / adds / removes tickers of the manual selection (switching the tab to manual mode), or resets it to the default pool, **for the current session only** (tickers validated on Yahoo).
+    - `screen_quality_stocks(universe, top_n, min_roic, min_earnings_growth, min_quality_score, min_operating_margin, min_net_margin, min_fcf_margin, max_net_debt_ebitda, apply_to_pool)`: Screens a universe — S&P 100 by default, Euro Stoxx 50 for "Europe", or one country (S&P 100 / Euro Stoxx 50 stocks listed there) — by quality criteria (earnings growth = annualised net income growth over the ~4 fiscal years Yahoo provides), ranked by Quality Score then ROIC; uses today's figures; `apply_to_pool=true` makes the result the manual selection (hindsight bias, e.g. "the 10 best stocks with ROIC > 15% and earnings growth > 12%/year").
     - `get_price_performance(ticker, period)`: Price move over a period (`1mo`…`10y`): return, high/low, max drawdown, worst/best days (dates to investigate), relative performance vs. a regional benchmark, regression-channel Z-score, distance to MA200 and RSI.
   - **Web Research via MCP:** The app acts as an **MCP client**. Servers are declared in `config/mcp_servers.json` (command, args, env, allowed tools, fixed arguments, result size cap); their tools are discovered at startup, converted to Ollama tool schemas (namespaced, e.g. `web_search`, `web_fetch_content`) and executed alongside the native tools. Default server: **DuckDuckGo** (`duckduckgo-mcp-server`, no API key) with `search` + `fetch_content`. Typical use case: *"Why has this stock been falling for 3 months?"* → `get_price_performance` → `get_ticker_news` → `web_search` / `web_fetch_content`, citing sources. Web search can be toggled off in the sidebar; only company names, tickers and topics leave the machine. If the MCP server cannot start, the agent keeps working with native tools only.
   - **Small-model friendliness:** Local models typically run on limited VRAM (4B-class models such as `qwen3.5:4b` / `phi4-mini`): keep the context window configurable (default 8K tokens), cap tool rounds per question, truncate tool outputs, and disable "thinking" mode when the model supports it.

@@ -1,8 +1,9 @@
-"""Agent tools for the Stock Picking Quality/Value tab: edit the quality pool, or screen a
-universe by quality criteria (ROIC, earnings growth, margins, debt) and use the result.
+"""Agent tools for the Stock Picking Quality/Value tab: read and change the strategy (the
+point-in-time quality selection rules, the signal settings, or a manual pool), and screen a
+universe by quality criteria (ROIC, earnings growth, margins, debt) with today's figures.
 
-The pool lives in the Streamlit session (``tab_picking``); tools only record the requested
-change in the :class:`AgentContext`, the sidebar applies it after the agent's answer.
+The strategy lives in the Streamlit session (``tab_picking``); tools only record the
+requested change in the :class:`AgentContext`, the sidebar applies it after the answer.
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ from typing import Any
 
 import numpy as np
 
+from src.analytics import picking_strategy as ps
 from src.analytics import quality as q
+from src.analytics import stock_picking as sp
 from src.data import universes
 from src.data.yf_client import fetch_fundamentals, fetch_info, fetch_many
 
@@ -68,6 +71,43 @@ EUROPE_ALIASES = {"euro stoxx 50", "eurostoxx50", "eurostoxx 50", "stoxx 50", "e
 
 class PickingToolError(ValueError):
     """Invalid arguments for a stock picking tool."""
+
+
+STRATEGY_UNIVERSES = {
+    "sp100": "sp100",
+    "s&p 100": "sp100",
+    "s&p100": "sp100",
+    "sp 100": "sp100",
+    "sp500": "sp500",
+    "s&p 500": "sp500",
+    "s&p500": "sp500",
+    "sp 500": "sp500",
+    "eurostoxx50": "eurostoxx50",
+    "euro stoxx 50": "eurostoxx50",
+    "stoxx 50": "eurostoxx50",
+    "europe": "eurostoxx50",
+    "eurozone": "eurostoxx50",
+}
+FILTER_EXAMPLES = [
+    "Top 10 S&P 100 stocks with ROIC > 15% and earnings growth > 12%/year",
+    "Only net-cash companies (net debt / EBITDA <= 0) with an operating margin > 25%",
+    "Quality Score >= 80 to buy and keep, FCF margin > 20%",
+    "Wider net: top 30 of the S&P 500, RSI turn-up at 35, 2-year channel",
+    "My own selection: AAPL, MSFT, ASML.AS, COST",
+]
+
+
+def _settings(ctx: Any) -> ps.StrategySettings:
+    """Settings as changed earlier in this agent turn, else the tab's current ones."""
+    if getattr(ctx, "picking_changed", False):
+        current = ctx.picking_override
+    else:
+        current = getattr(ctx, "picking_settings", None)
+    return current if current is not None else ps.StrategySettings.default(sp.load_config())
+
+
+def _set(ctx: Any, settings: ps.StrategySettings | None) -> None:
+    ctx.picking_changed, ctx.picking_override = True, settings
 
 
 def listing_country(ticker: str) -> str | None:
@@ -195,13 +235,13 @@ def screen_quality_stocks(
         if not ranked:
             out["pool"] = "unchanged: no stock matches the criteria"
         else:
-            ctx.picking_pool_changed = True
-            ctx.picking_pool_override = {
-                r["ticker"]: str(r.get("name") or r["ticker"]) for r in ranked
-            }
+            pool = tuple((r["ticker"], str(r.get("name") or r["ticker"])) for r in ranked)
+            _set(ctx, _settings(ctx).with_changes(mode="manual", manual_pool=pool))
             out["pool"] = (
-                f"replaced by these {len(ranked)} stocks for this session; the Stock Picking "
-                "tab re-runs the simulation after this answer"
+                f"the Stock Picking tab now uses these {len(ranked)} stocks as a manual "
+                "selection (session only) and re-runs the simulation after this answer. They are "
+                "chosen with today's figures: for a backtest without hindsight, prefer "
+                "update_stock_picking_strategy with the same filters"
             )
     return out
 
@@ -214,14 +254,17 @@ def _tickers(raw: Any) -> list[str]:
 def update_stock_picking_pool(
     ctx: Any, action: str = "replace", tickers: Any = None
 ) -> dict[str, Any]:
-    """Replace / add / remove tickers of the stock picking pool, or reset it to the default
-    (session only). Tickers are validated on Yahoo Finance."""
+    """Replace / add / remove tickers of the manual stock selection (switching the tab to
+    the manual mode), or reset it to the default pool (session only). Tickers are validated
+    on Yahoo Finance."""
     action = str(action or "replace").strip().lower()
     if action not in POOL_ACTIONS:
         raise PickingToolError(f"action must be one of {list(POOL_ACTIONS)}")
+    current = _settings(ctx)
     if action == "reset":
-        ctx.picking_pool_changed, ctx.picking_pool_override = True, None
-        return {"status": "ok", "message": "The default quality pool is restored."}
+        default = ps.StrategySettings.default(sp.load_config())
+        _set(ctx, current.with_changes(mode="manual", manual_pool=default.manual_pool))
+        return {"status": "ok", "message": "The default manual selection is restored."}
     symbols, invalid = [], []
     for token in _tickers(tickers):
         try:
@@ -230,7 +273,7 @@ def update_stock_picking_pool(
             invalid.append(token)
     if not symbols:
         raise PickingToolError("Provide at least one Yahoo Finance ticker in 'tickers'.")
-    base = dict(ctx.picking_pool)
+    base = current.pool
     if action == "remove":
         new = {t: n for t, n in base.items() if t not in symbols}
         added, removed = [], [t for t in symbols if t in base]
@@ -251,7 +294,7 @@ def update_stock_picking_pool(
         return {"error": "The pool would be empty; nothing changed.", "invalid": invalid}
     if len(new) > MAX_POOL:
         return {"error": f"At most {MAX_POOL} stocks in the pool; nothing changed."}
-    ctx.picking_pool_changed, ctx.picking_pool_override = True, new
+    _set(ctx, current.with_changes(mode="manual", manual_pool=tuple(new.items())))
     return {
         "status": "ok",
         "action": action,
@@ -260,6 +303,96 @@ def update_stock_picking_pool(
         "added": added,
         "removed": removed,
         "invalid_or_not_found": invalid,
-        "note": "Session only. The Stock Picking Quality/Value tab re-runs the simulation "
-        "after this answer.",
+        "note": "Session only. The Stock Picking Quality/Value tab switches to 'My own "
+        "selection' and re-runs the simulation after this answer (hindsight bias: the stocks "
+        "are chosen today).",
+    }
+
+
+def get_stock_picking_strategy(ctx: Any) -> dict[str, Any]:
+    """Current strategy of the Stock Picking tab, what can be changed, and the last results."""
+    settings = _settings(ctx)
+    out: dict[str, Any] = {
+        "strategy": settings.describe(),
+        "summary": settings.summary(),
+        "you_can_change": {
+            "mode": "quality_top (best quality stocks at each date, no hindsight) or manual",
+            "universe": list(ps.UNIVERSES.values()),
+            "top_n": "buy candidates, 1-50 (default 20)",
+            "min_quality_score": "to buy and to keep a line, 0-100 (default 60)",
+            "entry_filters": list(ps.FILTER_KEYS),
+            "rsi_threshold": "RSI turn-up level, 5-50 (default 30)",
+            "channel_years": "regression channel length, 1-5 years (default 3)",
+            "monthly_contribution": "USD per month (default 1000)",
+            "manual_pool": "any Yahoo tickers (update_stock_picking_pool)",
+        },
+        "filter_examples": FILTER_EXAMPLES,
+    }
+    results = getattr(ctx, "picking_results", None)
+    if results:
+        out["last_results"] = results
+    return out
+
+
+def update_stock_picking_strategy(
+    ctx: Any,
+    reset: bool = False,
+    mode: str | None = None,
+    universe: str | None = None,
+    top_n: Any = None,
+    min_quality_score: Any = None,
+    rsi_threshold: Any = None,
+    channel_years: Any = None,
+    monthly_contribution: Any = None,
+    clear_filters: bool = False,
+    **filters: Any,
+) -> dict[str, Any]:
+    """Change the Stock Picking strategy for the session (unspecified settings are kept)."""
+    if reset:
+        _set(ctx, None)
+        return {
+            "status": "ok",
+            "strategy": ps.StrategySettings.default(sp.load_config()).summary(),
+            "note": "Default strategy restored; the tab re-runs after this answer.",
+        }
+    changes: dict[str, Any] = {}
+    if mode is not None:
+        m = str(mode).strip().lower()
+        changes["mode"] = "manual" if m.startswith("man") else "quality_top"
+    if universe is not None:
+        key = STRATEGY_UNIVERSES.get(str(universe).strip().lower())
+        if key is None:
+            raise PickingToolError(
+                f"Unknown universe {universe!r}: use 'S&P 100', 'S&P 500' or 'Euro Stoxx 50'."
+            )
+        changes["universe"] = key
+        changes.setdefault("mode", "quality_top")
+    for name, raw, cast in (
+        ("top_n", top_n, int),
+        ("min_quality_score", min_quality_score, float),
+        ("rsi_threshold", rsi_threshold, float),
+        ("channel_years", channel_years, float),
+        ("monthly_contribution", monthly_contribution, float),
+    ):
+        if (value := _num(raw)) is not None:
+            changes[name] = cast(value)
+    if clear_filters:
+        changes.update(dict.fromkeys(ps.FILTER_KEYS))
+    for name in ps.FILTER_KEYS:
+        if name in filters and (value := _num(filters[name])) is not None:
+            changes[name] = value
+            changes.setdefault("mode", "quality_top")
+    if not changes:
+        raise PickingToolError("Nothing to change: pass at least one setting (or reset=true).")
+    try:
+        new = _settings(ctx).with_changes(**changes)
+    except ps.StrategySettingsError as exc:
+        raise PickingToolError(str(exc)) from exc
+    _set(ctx, new)
+    return {
+        "status": "ok",
+        "strategy": new.describe(),
+        "summary": new.summary(),
+        "note": "Session only. The Stock Picking Quality/Value tab re-runs the backtest after "
+        "this answer (the first load of a new universe can take a few minutes).",
     }

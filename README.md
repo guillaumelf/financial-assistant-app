@@ -4,10 +4,10 @@ Streamlit app for equity decision support, built on Yahoo Finance data:
 
 - **🏆 Quality Screener** — ROIC, FCF / operating / net margins, margin trend, Net Debt / EBITDA → Quality Score (0–100), filters and fundamental drill-down charts.
 - **🎯 Valuation & Timing** — Opportunity Score (PEG, P/E vs. true historical P/E, regression-channel Z-score, upside, RSI, Sharpe) and multi-period regression channels (default 5y / 3y / 1y / 6mo, configurable).
-- **💎 Stock Picking Quality/Value** — monthly DCA backtest: a pool of quality stocks (default Apple, Alphabet, Nvidia, Amazon, Meta, Microsoft, Broadcom, Visa, Mastercard, Booking; editable, or picked by the agent) bought only when a stock dips below the -1 or -2 std band of its 3-year regression channel and its RSI turns back above 30, never sold — vs. the same deposits in the S&P 500, with Interactive Brokers fees and the French flat tax; value/drawdown chart, portfolio composition donuts, buy log and today's signals.
+- **💎 Stock Picking Quality/Value** — monthly DCA backtest without hindsight bias: at each date, the top 20 stocks of the S&P 100 *of that time* by Quality Score (computed only from the annual reports already filed — SEC EDGAR, see below) are bought when a stock dips below the -1 or -2 std band of its 3-year regression channel and its RSI turns back above 30, and sold when their Quality Score falls below 60 — vs. the same deposits in the S&P 500, with Interactive Brokers fees and the French flat tax. Universe, filters (ROIC, earnings growth, margins, debt), signal settings or your own selection can be changed in the tab or by asking the agent; value/drawdown chart, portfolio composition donuts, trade log and today's buy candidates.
 - **🧭 Macro Quadrants** — Gave-Darcet 4-quadrant regime (Equities/Oil vs. Gold/Bonds, 7-year moving average) for the United States, Eurozone and Global.
 - **🛡️ Enhanced Brown Portfolio** — Harry Browne's Permanent Portfolio made regime-aware: hundreds of quadrant-based ETF weightings (Nasdaq-100 x2, S&P 500, gold, 10-year US Treasuries, world energy, T-bills; never gold and long bonds together; fixed or coordinate-driven weights; monthly, quarterly, yearly, on-regime-change or target-move (> 5 / 10 pts) rebalancing) are backtested since 2007 (incl. the 2008 crisis) against the S&P 500 after trading costs and the French flat tax (adjustable sliders), and the best Calmar ratio gives today's recommended allocation.
-- **🤖 Sidebar AI agent** — cloud model via [OpenRouter](https://openrouter.ai) (free models by default) with automatic fallback to a local [Ollama](https://ollama.com) model, with tool calling: screener snapshots, single-ticker analysis, macro regime, Yahoo news, price-move diagnosis, web search (DuckDuckGo via MCP), session-only watchlist changes, and the stock picking pool (edit it, or let the agent pick it by criteria such as *"the 10 best S&P 100 stocks with ROIC > 15% and earnings growth > 12%/year"*; Euro Stoxx 50 for Europe, or one country).
+- **🤖 Sidebar AI agent** — cloud model via [OpenRouter](https://openrouter.ai) (free models by default) with automatic fallback to a local [Ollama](https://ollama.com) model, with tool calling: screener snapshots, single-ticker analysis, macro regime, Yahoo news, price-move diagnosis, web search (DuckDuckGo via MCP), session-only watchlist changes, and the stock picking strategy (e.g. *"only the top 10 with ROIC > 15% and earnings growth > 12%/year"*, *"use the S&P 500"*, or your own list of stocks).
 
 Stock universes: **Personal Watchlist** (editable, saved in `config/user_watchlist.json`), **S&P 100** and **Euro Stoxx 50** (scraped from Wikipedia, with local fallback).
 
@@ -29,6 +29,18 @@ uv run streamlit run app.py     # then open http://localhost:8501
 ```
 
 The first load of a universe fetches Yahoo Finance data (~15 s for the watchlist, ~25 s for the S&P 100); results are cached for 1 hour. Use **🔄 Refresh market data** in the sidebar to clear the cache.
+
+### Historical fundamentals: SEC EDGAR (`SEC_USER_AGENT`)
+
+The **💎 Stock Picking Quality/Value** tab picks, at each past date, the best quality stocks *as they were known at that date*. Yahoo Finance only keeps ~4 years of financial statements, so the app reads the full history (US companies, ~2009 onwards, with the real filing dates) from the free [SEC EDGAR API](https://www.sec.gov/search-filings/edgar-application-programming-interfaces). No API key is needed, but the SEC requires every client to identify itself with a name and a contact e-mail ([fair access policy](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)). Add it to your git-ignored `.env` file:
+
+```bash
+echo 'SEC_USER_AGENT=Your Name your.email@example.com' >> .env
+```
+
+- The value is sent only to `sec.gov`, as the HTTP `User-Agent` header (also accepted from the shell environment or `.streamlit/secrets.toml`).
+- Without it, the tab falls back to Yahoo Finance fundamentals and its backtest window shrinks to ~4 years.
+- Downloads are throttled below the SEC limit (10 requests/s) and cached on disk in `.cache/sec/` (git-ignored); the first load takes a few minutes, later ones a few seconds.
 
 ## 3. AI agent setup
 

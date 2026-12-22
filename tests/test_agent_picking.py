@@ -10,7 +10,9 @@ import pytest
 
 from src.agent import picking_tools as pk
 from src.agent import tools as t
+from src.analytics import picking_strategy as ps
 from src.analytics import quality as q
+from src.analytics import stock_picking as sp
 from src.data import universes
 from src.data.yf_client import BatchResult, FundamentalData
 
@@ -50,7 +52,15 @@ def fake_market(monkeypatch):
 
 
 def ctx() -> t.AgentContext:
-    return t.AgentContext(picking_pool={"AAPL": "Apple", "MSFT": "Microsoft"})
+    base = ps.StrategySettings.default(sp.load_config())
+    return t.AgentContext(
+        picking_settings=base.with_changes(manual_pool=(("AAPL", "Apple"), ("MSFT", "Microsoft")))
+    )
+
+
+def pool(c: t.AgentContext) -> list[str]:
+    assert c.picking_changed and c.picking_override.mode == "manual"
+    return list(c.picking_override.pool)
 
 
 def test_screen_by_roic_and_growth_on_the_sp100(fake_market):
@@ -58,7 +68,7 @@ def test_screen_by_roic_and_growth_on_the_sp100(fake_market):
     out = pk.screen_quality_stocks(c, min_roic=15, min_earnings_growth=12)
     assert out["universe"] == "S&P 100" and out["screened"] == 4
     assert [s["ticker"] for s in out["stocks"]] == ["MSFT", "KO"]  # ranked by Quality Score
-    assert not c.picking_pool_changed  # nothing applied unless asked
+    assert not c.picking_changed  # nothing applied unless asked
 
 
 def test_screen_europe_and_country_then_apply(fake_market):
@@ -69,7 +79,7 @@ def test_screen_europe_and_country_then_apply(fake_market):
     france = pk.screen_quality_stocks(c, universe="France", min_roic=15, apply_to_pool=True)
     assert france["universe"].endswith("France")
     assert [s["ticker"] for s in france["stocks"]] == ["OR.PA", "MC.PA"]
-    assert c.picking_pool_changed and list(c.picking_pool_override) == ["OR.PA", "MC.PA"]
+    assert pool(c) == ["OR.PA", "MC.PA"]
 
 
 def test_missing_metric_fails_a_criterion_and_unknown_universe_errors(fake_market):
@@ -82,27 +92,32 @@ def test_missing_metric_fails_a_criterion_and_unknown_universe_errors(fake_marke
 def test_no_match_leaves_the_pool_unchanged(fake_market):
     c = ctx()
     out = pk.screen_quality_stocks(c, min_roic=99, apply_to_pool=True)
-    assert out["matching"] == 0 and not c.picking_pool_changed
+    assert out["matching"] == 0 and not c.picking_changed
 
 
 def test_update_pool_actions(fake_market):
     c = ctx()
     out = pk.update_stock_picking_pool(c, "add", ["NVDA", "ZZZZ"])
     assert out["added"] == ["NVDA"] and out["invalid_or_not_found"] == ["ZZZZ"]
-    assert list(c.picking_pool_override) == ["AAPL", "MSFT", "NVDA"]
-    pk.update_stock_picking_pool(c, "remove", "MSFT")
-    assert list(c.picking_pool_override) == ["AAPL"]
+    assert pool(c) == ["AAPL", "MSFT", "NVDA"]
+    pk.update_stock_picking_pool(c, "remove", "MSFT")  # changes chain within a turn
+    assert pool(c) == ["AAPL", "NVDA"]
     pk.update_stock_picking_pool(c, "replace", ["KO", "ASML.AS"])
-    assert list(c.picking_pool_override) == ["KO", "ASML.AS"]
+    assert pool(c) == ["KO", "ASML.AS"]
     pk.update_stock_picking_pool(c, "reset")
-    assert c.picking_pool_changed and c.picking_pool_override is None
+    assert pool(c) == list(sp.load_config().default_pool)
     with pytest.raises(pk.PickingToolError):
         pk.update_stock_picking_pool(c, "replace", [])
 
 
 def test_tools_are_registered_and_errors_are_returned_as_json(fake_market):
     box = t.Toolbox(ctx())
-    assert {"update_stock_picking_pool", "screen_quality_stocks"} <= set(box.names)
+    assert {
+        "get_stock_picking_strategy",
+        "update_stock_picking_strategy",
+        "update_stock_picking_pool",
+        "screen_quality_stocks",
+    } <= set(box.names)
     out = json.loads(box.execute("screen_quality_stocks", {"universe": "Mars"}))
     assert "Unknown universe" in out["error"]
     out = json.loads(box.execute("screen_quality_stocks", {"min_roic": 15, "bogus": 1}))
@@ -118,3 +133,37 @@ def test_earnings_growth_cagr():
     assert q.earnings_growth_pct(fd([133.1, 121, 110, 100])) == pytest.approx(10, abs=0.05)
     assert np.isnan(q.earnings_growth_pct(fd([150, 120, 80, -10])))  # from a loss: NaN
     assert np.isnan(q.earnings_growth_pct(FundamentalData("X")))
+
+
+def test_get_strategy_lists_changes_and_examples():
+    c = ctx()
+    c.picking_results = {"period": "2011-01-03 to 2026-12-21"}
+    out = pk.get_stock_picking_strategy(c)
+    assert out["strategy"]["mode"] == "quality_top" and out["strategy"]["top_n"] == 20
+    assert len(out["filter_examples"]) >= 3 and "last_results" in out
+
+
+def test_update_strategy_filters_universe_and_reset():
+    c = ctx()
+    out = pk.update_stock_picking_strategy(
+        c, top_n=10, min_roic=15, min_earnings_growth="12", universe="Europe"
+    )
+    new = c.picking_override
+    assert (new.universe, new.rule.top_n, new.rule.min_roic, new.rule.min_earnings_growth) == (
+        "eurostoxx50",
+        10,
+        15.0,
+        12.0,
+    )
+    assert "ROIC % >= 15" in out["summary"]
+    pk.update_stock_picking_strategy(c, clear_filters=True, rsi_threshold=35)
+    assert c.picking_override.rule.min_roic is None and c.picking_override.rsi_threshold == 35
+    assert c.picking_override.rule.top_n == 10  # earlier change kept
+    pk.update_stock_picking_strategy(c, reset=True)
+    assert c.picking_changed and c.picking_override is None
+    with pytest.raises(pk.PickingToolError, match="Unknown universe"):
+        pk.update_stock_picking_strategy(ctx(), universe="Nikkei")
+    with pytest.raises(pk.PickingToolError, match="top_n"):
+        pk.update_stock_picking_strategy(ctx(), top_n=500)
+    with pytest.raises(pk.PickingToolError, match="Nothing to change"):
+        pk.update_stock_picking_strategy(ctx())

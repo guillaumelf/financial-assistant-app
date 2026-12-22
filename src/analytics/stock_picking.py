@@ -17,14 +17,17 @@ Every month the investor receives ``monthly_contribution`` USD.
   The signal is read at a close and executed at the next trading day's close. All the
   available cash is spent, spread over the stocks signalling that day so as to bring the
   portfolio as close as possible to equal weights (the most underweight first — with no
-  cap: a single signalling stock takes everything). Positions are never sold.
+  cap: a single signalling stock takes everything).
+
+  Which stocks may be bought, and when a line is sold, is decided by the caller: by default
+  the point-in-time top 20 S&P 100 stocks by Quality Score (>= 60), a line being sold in
+  full once its Quality Score falls below 60 (see :mod:`src.analytics.quality_history`).
 
 Frictions follow a French taxable account at Interactive Brokers: IBKR Pro *Tiered*
 commissions (monthly volume tiers, minimum and maximum per order, pass-through third-party
 fees), an FX conversion fee for non-USD stocks, dividends paid in cash net of the flat
-tax, and values shown as liquidation values (flat tax on the unrealised net gain).
-
-The quality pool is chosen today, with hindsight: the backtest flatters stock picking.
+tax, the flat tax on realised gains (net of carried-forward losses) when a line is sold,
+and values shown as liquidation values (flat tax on the unrealised net gain).
 """
 
 from __future__ import annotations
@@ -45,6 +48,20 @@ CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "stock_picking.js
 PASSIVE_KEY = "sp500_dca"
 PASSIVE_LABEL = "S&P 500 DCA"
 CASH_LABEL = "Cash"
+BUY, SELL = "Buy", "Sell"
+TRADE_COLUMNS = [
+    "date",
+    "side",
+    "ticker",
+    "amount_usd",
+    "price_usd",
+    "shares",
+    "fee_usd",
+    "gain_usd",
+    "tax_usd",
+    "reason",
+]
+DELISTED_DAYS = 10  # no price for this long: the line is sold at its last close
 
 
 class StockPickingConfigError(ValueError):
@@ -121,6 +138,10 @@ class PickingConfig:
     strategies: tuple[ActiveStrategy, ...]
     fees: dict[str, FeeSchedule]
     fx_fee: FxFee
+    default_strategy: dict = field(default_factory=dict)
+    yahoo_lag_days: int = 90
+    min_score_coverage: float = 0.8
+    share_class_preference: tuple[str, ...] = ()
 
     def schedule(self, currency: str) -> FeeSchedule:
         return self.fees.get(currency) or self.fees["EUR"]
@@ -160,6 +181,12 @@ def parse_config(raw: Mapping) -> PickingConfig:
         ),
         fees={k: _schedule(v) for k, v in fees_raw.items() if k not in ("fx", "_comment")},
         fx_fee=FxFee(float(fees_raw["fx"]["pct_of_value"]), float(fees_raw["fx"]["min_usd"])),
+        default_strategy={
+            k: v for k, v in raw.get("default_strategy", {}).items() if not k.startswith("_")
+        },
+        yahoo_lag_days=int(raw.get("yahoo_lag_days", 90)),
+        min_score_coverage=float(raw.get("min_score_coverage", 0.8)),
+        share_class_preference=tuple(raw.get("share_class_preference", ())),
     )
     validate_config(cfg)
     return cfg
@@ -324,7 +351,12 @@ class _Book:
     basis: np.ndarray = field(default_factory=lambda: np.zeros(0))
     fees: float = 0.0
     taxes: float = 0.0
+    loss_carryforward: float = 0.0  # realised net losses, offset against later gains
     month_volume: dict[str, float] = field(default_factory=dict)
+
+    def liquidation_tax(self, market_value: float, rate: float) -> float:
+        gain = market_value - float(self.basis.sum()) - self.loss_carryforward
+        return rate * max(gain, 0.0)
 
     def __post_init__(self) -> None:
         self.shares = np.zeros(len(self.tickers))
@@ -339,9 +371,9 @@ class StrategyResult:
     invested: pd.Series  # cumulative contributions
     cash: pd.Series
     holdings: pd.Series  # final market value per ticker (USD)
-    trades: pd.DataFrame  # date, ticker, amount_usd, price_usd, shares, fee_usd
+    trades: pd.DataFrame  # date, side, ticker, amount_usd, price_usd, shares, fee_usd, ...
     fees: float
-    taxes: float  # flat tax paid along the way (dividends, cash interest)
+    taxes: float  # flat tax paid along the way (dividends, cash interest, realised gains)
 
     @property
     def final_tax(self) -> float:
@@ -381,7 +413,8 @@ class PickingResult:
                     ),
                     "max_drawdown_pct": 100
                     * float(drawdown(time_weighted_index(res.value, res.invested)).min()),
-                    "buys": len(res.trades),
+                    "buys": int((res.trades["side"] == BUY).sum()) if len(res.trades) else 0,
+                    "sells": int((res.trades["side"] == SELL).sum()) if len(res.trades) else 0,
                     "fees_usd": res.fees,
                     "taxes_paid_usd": res.taxes,
                     "tax_if_sold_usd": res.final_tax,
@@ -468,14 +501,58 @@ def _buy(
     return shares, fee
 
 
+def _sell(
+    book: _Book,
+    i: int,
+    price_usd: float,
+    currency: str,
+    fx: float,
+    cfg: PickingConfig,
+    tax_rate: float,
+) -> dict[str, float]:
+    """Sell the whole line ``i`` at ``price_usd``; the flat tax applies to the realised gain
+    net of carried-forward losses (French rule). Returns proceeds, fee, gain and tax."""
+    shares = float(book.shares[i])
+    gross = shares * price_usd
+    sched = cfg.schedule(currency)
+    commission = sched.commission(shares, gross / fx, book.month_volume.get(currency, 0.0)) * fx
+    book.month_volume[currency] = book.month_volume.get(currency, 0.0) + sched.volume(
+        shares, gross / fx
+    )
+    fx_fee = cfg.fx_fee.fee(gross) if currency != "USD" else 0.0
+    fee = min(commission + fx_fee, gross)
+    proceeds = gross - fee
+    gain = proceeds - float(book.basis[i])
+    if gain >= 0:
+        used = min(book.loss_carryforward, gain)
+        book.loss_carryforward -= used
+        tax = tax_rate * (gain - used)
+    else:
+        book.loss_carryforward += -gain
+        tax = 0.0
+    book.shares[i] = 0.0
+    book.basis[i] = 0.0
+    book.cash += proceeds - tax
+    book.fees += fee
+    book.taxes += tax
+    return {"proceeds": proceeds, "fee": fee, "gain": gain, "tax": tax, "shares": shares}
+
+
 def simulate(
     market: PickingMarket,
     cfg: PickingConfig,
     start: pd.Timestamp,
     end: pd.Timestamp,
     tax_rate: float | None = None,
+    buyable: pd.DataFrame | None = None,
+    sell: pd.DataFrame | None = None,
 ) -> PickingResult:
-    """Run the passive DCA and every active strategy between ``start`` and ``end``."""
+    """Run the passive DCA and every active strategy between ``start`` and ``end``.
+
+    ``buyable`` (optional, dates x tickers): a buy signal only counts where it is True
+    (e.g. the stock is in the point-in-time quality top N). ``sell`` (optional): a held
+    line is sold in full at the next close where it is True (e.g. its Quality Score fell
+    below the threshold). Lines whose quote disappears are sold at their last close."""
     tax = cfg.tax_rate if tax_rate is None else tax_rate
     calendar = market.benchmark.loc[start:end].dropna().index
     if len(calendar) < 2:
@@ -490,6 +567,18 @@ def simulate(
     bench = market.benchmark.reindex(calendar).to_numpy()
     currencies = [market.currency.get(t, "USD") for t in tickers]
     months = calendar.to_period("M")
+    can_buy = (
+        buyable.reindex(index=calendar, columns=tickers).fillna(False).to_numpy(dtype=bool)
+        if buyable is not None
+        else np.ones((len(calendar), len(tickers)), dtype=bool)
+    )
+    must_sell = (
+        sell.reindex(index=calendar, columns=tickers).fillna(False).to_numpy(dtype=bool)
+        if sell is not None
+        else np.zeros((len(calendar), len(tickers)), dtype=bool)
+    )
+    raw_prices = market.price_usd.reindex(calendar).to_numpy()
+    last_seen = np.full(len(tickers), -1)
 
     # --- passive: S&P 500 DCA (accumulating ETF, no tax before the sale) ---
     p_book = _Book([cfg.benchmark])
@@ -498,7 +587,8 @@ def simulate(
     # --- active strategies ---
     books = {s.key: _Book(list(tickers)) for s in cfg.strategies}
     signals = {
-        s.key: signals_on_calendar(market, s.std, cfg, calendar).to_numpy() for s in cfg.strategies
+        s.key: signals_on_calendar(market, s.std, cfg, calendar).to_numpy() & can_buy
+        for s in cfg.strategies
     }
     values = {s.key: np.zeros(len(calendar)) for s in cfg.strategies}
     cash_hist = {s.key: np.zeros(len(calendar)) for s in cfg.strategies}
@@ -508,6 +598,8 @@ def simulate(
 
     for t, day in enumerate(calendar):
         new_month = t == 0 or months[t] != months[t - 1]
+        quoted = np.isfinite(raw_prices[t])
+        last_seen[quoted] = t
         if is_deposit[t]:
             total_in += cfg.monthly_contribution
         invested[t] = total_in
@@ -521,6 +613,7 @@ def simulate(
             p_trades.append(
                 {
                     "date": day,
+                    "side": BUY,
                     "ticker": cfg.benchmark,
                     "amount_usd": cfg.monthly_contribution,
                     "price_usd": bench[t],
@@ -549,6 +642,34 @@ def simulate(
                 book.cash += paid * (1 - tax)
             if is_deposit[t]:
                 book.cash += cfg.monthly_contribution
+            # Sales first: quality lost (yesterday's flag) or quote gone (delisted).
+            for i in np.flatnonzero(book.shares > 0):
+                gone = (
+                    last_seen[i] >= 0
+                    and not quoted[i]
+                    and (day - calendar[last_seen[i]]).days > DELISTED_DAYS
+                )
+                flagged = t > 0 and must_sell[t - 1, i] and np.isfinite(prices[t, i])
+                if not (gone or flagged):
+                    continue
+                price = prices[t, i] if flagged else raw_prices[last_seen[i], i]
+                done = _sell(book, i, price, currencies[i], fx[t, i], cfg, tax)
+                trades[s.key].append(
+                    {
+                        "date": day,
+                        "side": SELL,
+                        "ticker": tickers[i],
+                        "amount_usd": done["proceeds"],
+                        "price_usd": price,
+                        "shares": done["shares"],
+                        "fee_usd": done["fee"],
+                        "gain_usd": done["gain"],
+                        "tax_usd": done["tax"],
+                        "reason": "Quality Score below threshold"
+                        if flagged
+                        else "No longer quoted",
+                    }
+                )
             # Execute yesterday's signals at today's close with all the cash.
             if t > 0:
                 live = signals[s.key][t - 1] & np.isfinite(prices[t])
@@ -569,6 +690,7 @@ def simulate(
                             trades[s.key].append(
                                 {
                                     "date": day,
+                                    "side": BUY,
                                     "ticker": tickers[i],
                                     "amount_usd": amount,
                                     "price_usd": prices[t, i],
@@ -579,8 +701,7 @@ def simulate(
                         book.cash = max(book.cash, 0.0)
             held_value = np.where(np.isfinite(prices[t]), book.shares * prices[t], 0.0)
             mv = float(held_value.sum())
-            gain = mv - float(book.basis.sum())
-            values[s.key][t] = book.cash + mv - tax * max(gain, 0.0)
+            values[s.key][t] = book.cash + mv - book.liquidation_tax(mv, tax)
             cash_hist[s.key][t] = book.cash
 
     last_prices = np.where(np.isfinite(prices[-1]), prices[-1], 0.0)
@@ -593,7 +714,7 @@ def simulate(
             inv,
             pd.Series(p_cash, index=calendar),
             pd.Series({cfg.benchmark: p_book.shares[0] * bench[-1]}),
-            pd.DataFrame(p_trades),
+            pd.DataFrame(p_trades, columns=TRADE_COLUMNS),
             p_book.fees,
             0.0,
         )
@@ -607,10 +728,7 @@ def simulate(
             inv,
             pd.Series(cash_hist[s.key], index=calendar),
             pd.Series(book.shares * last_prices, index=tickers),
-            pd.DataFrame(
-                trades[s.key],
-                columns=["date", "ticker", "amount_usd", "price_usd", "shares", "fee_usd"],
-            ),
+            pd.DataFrame(trades[s.key], columns=TRADE_COLUMNS),
             book.fees,
             book.taxes,
         )

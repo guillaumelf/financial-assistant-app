@@ -340,3 +340,32 @@ def fetch_many[T](
     # Preserve the caller's ticker order.
     outcome.results = {t: outcome.results[t] for t in unique if t in outcome.results}
     return outcome
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+def download_monthly_closes(tickers: tuple[str, ...], chunk: int = 100) -> pd.DataFrame:
+    """Month-end split-adjusted closes (not dividend-adjusted) for many tickers, indexed by
+    month-end. Downloaded in chunks; tickers Yahoo cannot serve are left out."""
+    frames = []
+    for i in range(0, len(tickers), chunk):
+        part = list(tickers[i : i + chunk])
+        raw = with_retry(
+            lambda part=part: yf.download(
+                part,
+                period="max",
+                interval="1mo",
+                auto_adjust=False,
+                progress=False,
+                threads=True,
+                group_by="column",
+            )
+        )
+        if raw is None or raw.empty:
+            continue
+        frames.append(extract_closes(raw, part))
+    if not frames:
+        return pd.DataFrame()
+    closes = _naive_index(pd.concat(frames, axis=1)).sort_index()
+    closes.index = closes.index + pd.offsets.MonthEnd(0)
+    closes = closes.groupby(level=0).last()
+    return closes.dropna(axis=1, how="all")

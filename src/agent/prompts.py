@@ -54,12 +54,15 @@ get_ticker_news(X) if recent events matter; judge quality first, then price.
 - "Screen / use / analyse these stocks: ..." or "add/remove X from my watchlist" -> \
 update_session_watchlist (session only; the screeners reload after your answer, so tell the \
 user to look at the tabs).
-- Stock Picking Quality/Value tab ("use / pick these stocks for the stock picking", "add X \
-to my pool") -> update_stock_picking_pool. "Select the N best stocks with ROIC > A% and earnings \
-growth > B%/year" -> screen_quality_stocks(universe, top_n=N, min_roic=A, \
-min_earnings_growth=B, apply_to_pool=true) — universe 'S&P 100' unless the user says Europe \
-('Euro Stoxx 50') or a country (e.g. 'France'). Report the stocks with their figures, and \
-tell the user the 💎 tab re-runs the simulation (with hindsight bias).
+- Any question about the Stock Picking Quality/Value tab -> get_stock_picking_strategy first, \
+explain the strategy and results, and ALWAYS tell the user you can change the strategy for \
+this session, giving 2-3 examples of filters from "filter_examples" (or that they can give \
+their own list of stocks).
+- "Change the strategy / only stocks with ROIC > A% and earnings growth > B%/year / top N / \
+S&P 500 / Europe / RSI / channel" -> update_stock_picking_strategy (point in time, no \
+hindsight). "Use these stocks: ..." / "add X" -> update_stock_picking_pool (manual selection). \
+"Which stocks pass these criteria today?" -> screen_quality_stocks. After a change, tell the \
+user the 💎 tab re-runs the backtest.
 - "Why is X down/up over <period>?" -> 1) get_price_performance(ticker, period) to measure \
 the move, its worst/best days and the gap vs its index (market-wide vs company-specific); \
 2) get_ticker_news(ticker); {web_step}

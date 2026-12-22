@@ -74,10 +74,11 @@ class AgentContext:
     # Written by ``update_session_watchlist``; applied by the UI after the agent turn.
     watchlist_changed: bool = False
     watchlist_override: dict[str, str] | None = None
-    # Stock Picking Quality/Value pool (session); written by the picking tools.
-    picking_pool: dict[str, str] = field(default_factory=dict)
-    picking_pool_changed: bool = False
-    picking_pool_override: dict[str, str] | None = None
+    # Stock Picking Quality/Value strategy (session); written by the picking tools.
+    picking_settings: Any = None  # StrategySettings; None = default
+    picking_results: dict[str, Any] | None = None  # last simulation summary shown in the tab
+    picking_changed: bool = False
+    picking_override: Any = None  # StrategySettings to apply; None = restore the default
 
 
 # ---------------------------------------------------------------------------
@@ -536,10 +537,54 @@ NATIVE_TOOLS: tuple[ToolSpec, ...] = (
         update_session_watchlist,
     ),
     ToolSpec(
+        "get_stock_picking_strategy",
+        "Current strategy of the Stock Picking Quality/Value tab (how stocks are selected, "
+        "bought and sold), the settings that can be changed, filter examples and the last "
+        "backtest results. Call it first for any question about that tab.",
+        _schema({}),
+        pk.get_stock_picking_strategy,
+    ),
+    ToolSpec(
+        "update_stock_picking_strategy",
+        "Change the Stock Picking Quality/Value strategy for this session (unspecified "
+        "settings are kept): selection mode, universe ('S&P 100', 'S&P 500', 'Euro Stoxx 50'), "
+        "number of buy candidates, minimum Quality Score to buy and keep, entry filters "
+        "(ROIC, earnings growth, margins, net debt / EBITDA), RSI turn-up level, regression "
+        "channel length, monthly deposit; reset=true restores the default. The selection is "
+        "point in time (no hindsight). The tab re-runs the backtest after the answer.",
+        _schema(
+            {
+                "reset": {"type": "boolean", "description": "Restore the default strategy"},
+                "mode": {"type": "string", "enum": ["quality_top", "manual"]},
+                "universe": {"type": "string", "enum": ["S&P 100", "S&P 500", "Euro Stoxx 50"]},
+                "top_n": {"type": "integer", "description": "Buy candidates, 1-50 (default 20)"},
+                "min_quality_score": {
+                    "type": "number",
+                    "description": "To buy and to keep a line, 0-100 (default 60)",
+                },
+                "min_roic": {"type": "number", "description": "ROIC in %, e.g. 15"},
+                "min_earnings_growth": {
+                    "type": "number",
+                    "description": "Annualised net income growth in % per year, e.g. 12",
+                },
+                "min_operating_margin": {"type": "number", "description": "%"},
+                "min_net_margin": {"type": "number", "description": "%"},
+                "min_fcf_margin": {"type": "number", "description": "%"},
+                "max_net_debt_ebitda": {"type": "number", "description": "x, e.g. 1.5"},
+                "clear_filters": {"type": "boolean", "description": "Remove all entry filters"},
+                "rsi_threshold": {"type": "number", "description": "Default 30"},
+                "channel_years": {"type": "number", "description": "1-5, default 3"},
+                "monthly_contribution": {"type": "number", "description": "USD, default 1000"},
+            }
+        ),
+        pk.update_stock_picking_strategy,
+    ),
+    ToolSpec(
         "update_stock_picking_pool",
-        "Change the quality pool of the Stock Picking Quality/Value tab (session only): "
-        "'replace' it with given tickers, 'add' or 'remove' tickers, or 'reset' to the default "
-        "pool. The tab then re-runs its DCA backtest.",
+        "Use the user's own stock selection in the Stock Picking Quality/Value tab (session "
+        "only; switches the tab to 'My own selection'): 'replace' it with given tickers, 'add' "
+        "or 'remove' tickers, or 'reset' to the default selection. The tab then re-runs its "
+        "backtest.",
         _schema(
             {
                 "action": {"type": "string", "enum": list(pk.POOL_ACTIONS)},
@@ -557,9 +602,10 @@ NATIVE_TOOLS: tuple[ToolSpec, ...] = (
         "screen_quality_stocks",
         "Find the best quality stocks of a universe matching criteria (ROIC, annual earnings "
         "growth, Quality Score, margins, net debt / EBITDA), ranked by Quality Score. Universe: "
-        "'S&P 100' (default), 'Euro Stoxx 50' / 'Europe', or a country (e.g. 'France'). Set "
-        "apply_to_pool=true to make the result the Stock Picking tab's pool. Slow (fetches "
-        "~50-100 stocks): call it once.",
+        "'S&P 100' (default), 'Euro Stoxx 50' / 'Europe', or a country (e.g. 'France'). Uses "
+        "today's figures. apply_to_pool=true makes the result the Stock Picking tab's manual "
+        "selection (hindsight bias; for a backtest, prefer update_stock_picking_strategy). "
+        "Slow (fetches ~50-100 stocks): call it once.",
         _schema(
             {
                 "universe": {"type": "string", "description": "Default 'S&P 100'"},

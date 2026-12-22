@@ -1,5 +1,5 @@
 {
-  "_comment": "Stock Picking Quality/Value: monthly DCA of 'monthly_contribution' USD. Passive = S&P 500 (benchmark, accumulating ETF). Active = quality pool bought only when a stock sits in the lower part of its trailing regression channel ('channel_days' trading days, linear fit on adjusted closes) AND its RSI ('rsi_window', simple means) crosses back above 'rsi_threshold' (bullish reversal); all available cash is spent at the next close, spread to keep the portfolio as equal-weighted as possible; never sell. Idle cash earns the 'cash_proxy' return (taxed). Dividends are paid in cash, net of the French flat tax, and reinvested by the strategy. Fees follow Interactive Brokers Pro 'Tiered' pricing (monthly volume tiers, minimum and maximum per order, third-party fees) plus an FX conversion fee for non-USD stocks.",
+  "_comment": "Stock Picking Quality/Value: monthly DCA of 'monthly_contribution' USD. Passive = S&P 500 (benchmark, accumulating ETF). Active = quality stocks (see default_strategy) bought only when a stock sits in the lower part of its trailing regression channel ('channel_days' trading days, linear fit on adjusted closes) AND its RSI ('rsi_window', simple means) crosses back above 'rsi_threshold' (bullish reversal); all available cash is spent at the next close, spread to keep the portfolio as equal-weighted as possible; a line is sold only when its Quality Score falls below the threshold (flat tax on the realised gain, losses carried forward). Idle cash earns the 'cash_proxy' return (taxed). Dividends are paid in cash, net of the French flat tax, and reinvested by the strategy. Fees follow Interactive Brokers Pro 'Tiered' pricing (monthly volume tiers, minimum and maximum per order, third-party fees) plus an FX conversion fee for non-USD stocks.",
   "default_pool": {
     "AAPL": "Apple",
     "GOOGL": "Alphabet A",
@@ -12,6 +12,16 @@
     "MA": "Mastercard",
     "BKNG": "Booking"
   },
+  "default_strategy": {
+    "_comment": "Default (no hindsight): at each date, the 'top_n' stocks of the point-in-time 'universe' (sp100 = the 100 largest S&P 500 members by market cap at each month-end; sp500; eurostoxx50 = current members, Yahoo data only) ranked by Quality Score (then ROIC), computed only from the annual reports filed by that date (SEC EDGAR, else Yahoo Finance), are the buy candidates if their score is >= 'min_quality_score'; a held line is sold in full when its known score falls below 'min_quality_score'. mode 'manual' uses the editable pool below instead.",
+    "mode": "quality_top",
+    "universe": "sp100",
+    "top_n": 20,
+    "min_quality_score": 60
+  },
+  "yahoo_lag_days": 90,
+  "min_score_coverage": 0.8,
+  "share_class_preference": ["GOOGL", "BRK-B", "FOXA", "NWSA"],
   "benchmark": "SPY",
   "cash_proxy": "BIL",
   "monthly_contribution": 1000,
