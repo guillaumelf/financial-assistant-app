@@ -142,6 +142,7 @@ class PickingConfig:
     yahoo_lag_days: int = 90
     min_score_coverage: float = 0.8
     share_class_preference: tuple[str, ...] = ()
+    cik_predecessors: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
     def schedule(self, currency: str) -> FeeSchedule:
         return self.fees.get(currency) or self.fees["EUR"]
@@ -187,6 +188,11 @@ def parse_config(raw: Mapping) -> PickingConfig:
         yahoo_lag_days=int(raw.get("yahoo_lag_days", 90)),
         min_score_coverage=float(raw.get("min_score_coverage", 0.8)),
         share_class_preference=tuple(raw.get("share_class_preference", ())),
+        cik_predecessors={
+            str(k): tuple(int(c) for c in v)
+            for k, v in raw.get("cik_predecessors", {}).items()
+            if not str(k).startswith("_")
+        },
     )
     validate_config(cfg)
     return cfg

@@ -343,10 +343,13 @@ def fetch_many[T](
 
 
 @st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
-def download_monthly_closes(tickers: tuple[str, ...], chunk: int = 100) -> pd.DataFrame:
-    """Month-end split-adjusted closes (not dividend-adjusted) for many tickers, indexed by
-    month-end. Downloaded in chunks; tickers Yahoo cannot serve are left out."""
-    frames = []
+def download_monthly(
+    tickers: tuple[str, ...], chunk: int = 100
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Month-end split-adjusted closes (not dividend-adjusted) and split ratios (0 = none)
+    for many tickers, indexed by month-end. Downloaded in chunks; tickers Yahoo cannot serve
+    are left out."""
+    closes, splits = [], []
     for i in range(0, len(tickers), chunk):
         part = list(tickers[i : i + chunk])
         raw = with_retry(
@@ -355,6 +358,7 @@ def download_monthly_closes(tickers: tuple[str, ...], chunk: int = 100) -> pd.Da
                 period="max",
                 interval="1mo",
                 auto_adjust=False,
+                actions=True,
                 progress=False,
                 threads=True,
                 group_by="column",
@@ -362,10 +366,22 @@ def download_monthly_closes(tickers: tuple[str, ...], chunk: int = 100) -> pd.Da
         )
         if raw is None or raw.empty:
             continue
-        frames.append(extract_closes(raw, part))
-    if not frames:
-        return pd.DataFrame()
-    closes = _naive_index(pd.concat(frames, axis=1)).sort_index()
-    closes.index = closes.index + pd.offsets.MonthEnd(0)
-    closes = closes.groupby(level=0).last()
-    return closes.dropna(axis=1, how="all")
+        raw = _naive_index(raw)
+        closes.append(extract_closes(raw, part))
+        if isinstance(
+            raw.columns, pd.MultiIndex
+        ) and "Stock Splits" in raw.columns.get_level_values(0):
+            sp = raw.xs("Stock Splits", axis=1, level=0).copy()
+            sp.columns = [str(c) for c in sp.columns]
+            splits.append(sp.reindex(columns=part).astype(float))
+    if not closes:
+        return pd.DataFrame(), pd.DataFrame()
+
+    def month_end(df: pd.DataFrame, how: str) -> pd.DataFrame:
+        df = df.sort_index()
+        df.index = df.index + pd.offsets.MonthEnd(0)
+        return df.groupby(level=0).last() if how == "last" else df.groupby(level=0).max()
+
+    close = month_end(pd.concat(closes, axis=1), "last").dropna(axis=1, how="all")
+    split = month_end(pd.concat(splits, axis=1), "max").fillna(0.0) if splits else pd.DataFrame()
+    return close, split.reindex(columns=close.columns).fillna(0.0)

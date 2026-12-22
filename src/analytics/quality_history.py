@@ -16,11 +16,14 @@ hindsight bias.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -254,14 +257,50 @@ def history_frame(rows: list[tuple[pd.Timestamp, pd.Timestamp, dict[str, float]]
     return df[~df.index.duplicated(keep="last")].sort_index()
 
 
-def edgar_history(ticker: str, facts: Mapping[str, list], industry: str | None) -> pd.DataFrame:
-    """Point-in-time metrics after each 10-K (usable the day after the filing)."""
+# Bump when the statement rebuild or the scoring changes: cached histories are recomputed.
+HISTORY_VERSION = 1
+
+
+def edgar_history(
+    ticker: str,
+    facts: Mapping[str, list],
+    industry: str | None,
+    cache_dir: Path | None = None,
+) -> pd.DataFrame:
+    """Point-in-time metrics after each 10-K (usable the day after the filing).
+
+    Scoring ~17 filings per company is slow, so with ``cache_dir`` the result is stored
+    with a fingerprint of the facts and reused until a new filing changes them."""
+    key = ""
+    path = None
+    if cache_dir is not None:
+        blob = json.dumps([HISTORY_VERSION, industry or "", facts], sort_keys=True)
+        key = hashlib.sha256(blob.encode()).hexdigest()
+        path = cache_dir / f"history_{ticker}.json"
+        try:
+            cached = json.loads(path.read_text(encoding="utf-8"))
+            if cached.get("key") == key:
+                return history_frame(
+                    [(pd.Timestamp(d), pd.Timestamp(fy), m) for d, fy, m in cached["rows"]],
+                    "SEC EDGAR",
+                )
+        except OSError, ValueError, KeyError, TypeError:
+            pass
     rows = []
     for filed, years in replay_annual_filings(facts):
         fd = snapshot_fundamentals(ticker, years, industry)
         rows.append(
             (filed + pd.Timedelta(days=1), pd.Timestamp(max(years)), score_fundamentals(fd))
         )
+    if path is not None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            payload = [[str(d.date()), str(fy.date()), m] for d, fy, m in rows]
+            tmp.write_text(json.dumps({"key": key, "rows": payload}), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as exc:
+            logger.warning("Cannot cache the %s history: %s", ticker, exc)
     return history_frame(rows, "SEC EDGAR")
 
 
@@ -310,63 +349,109 @@ def asof(history: pd.DataFrame, date: pd.Timestamp) -> pd.Series | None:
 # ---------------------------------------------------------------------------
 
 
-NICE_SPLITS = (1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0)
+# Some filers tag a count in thousands or millions: such values are rescaled too.
+UNIT_ERRORS = np.array([1.0, 1e3, 1e6, 1e-3])
 
 
-def split_adjust_shares(shares: pd.Series) -> pd.Series:
-    """Bring a reported share count history onto today's split basis (Yahoo closes are
-    split-adjusted). Walking back from the latest value, a jump close to a usual split ratio
-    (2, 3, 4, 10, 1.5, ... or their inverse, within 8%) is treated as a split."""
+def split_adjust_shares(shares: pd.Series, splits: pd.Series | None = None) -> pd.Series:
+    """Bring a reported share count history onto Yahoo's split-adjusted basis.
+
+    A filing may report its count before or after the splits that happened since (EDGAR
+    frames mix original and restated values), so each count is multiplied by the product of
+    the Yahoo split ratios after it on *some* basis: the candidates are the products of the
+    splits after its date starting at each later split (or 1), and the one bringing it
+    closest to the latest count wins. Split gaps (x2, x4, x10...) are much larger than the
+    drift of a share count (buybacks, issues), so the choice is unambiguous in practice.
+    Counts tagged in thousands or millions by mistake are rescaled the same way."""
     s = shares.dropna().sort_index()
-    if len(s) < 2:
+    s = s[s > 0]
+    if s.empty:
         return s
-    values = s.to_numpy(dtype=float).copy()
-    factor = 1.0
-    out = values.copy()
-    for i in range(len(values) - 2, -1, -1):
-        ratio = values[i + 1] / values[i] if values[i] > 0 else 1.0
-        for nice in NICE_SPLITS:
-            if abs(ratio / nice - 1) < 0.08:
-                factor *= nice
-                break
-            if abs(ratio * nice - 1) < 0.08:
-                factor /= nice
-                break
-        out[i] = values[i] * factor
+    events = splits[splits > 0].sort_index() if splits is not None else pd.Series(dtype=float)
+    ratios = events.to_numpy(dtype=float)
+    dates = pd.DatetimeIndex(events.index)
+    raw = s.to_numpy(dtype=float)
+    ref = float(raw[-1])
+    out = raw.copy()
+    for i, date in enumerate(s.index):
+        later = ratios[dates > date]
+        candidates = np.r_[np.cumprod(later[::-1])[::-1], 1.0] if len(later) else np.ones(1)
+        candidates = np.outer(candidates, UNIT_ERRORS).ravel()
+        out[i] *= candidates[np.argmin(np.abs(np.log(out[i] * candidates / ref)))]
     return pd.Series(out, index=s.index)
 
 
-def shares_history(frames: Iterable[Mapping[int, list]]) -> dict[int, pd.Series]:
-    """Per CIK: diluted share count by period end (merged EDGAR frames), split-adjusted."""
-    merged: dict[int, dict[pd.Timestamp, float]] = {}
-    for frame in frames:
-        for cik, (end, val) in frame.items():
-            if val and val > 0:
-                merged.setdefault(int(cik), {})[pd.Timestamp(end)] = float(val)
-    return {cik: split_adjust_shares(pd.Series(v)) for cik, v in merged.items()}
+def shares_history(
+    sources: Iterable[Iterable[Mapping[int, list]]],
+    predecessors: Mapping[int, Iterable[int]] | None = None,
+) -> dict[int, pd.Series]:
+    """Per CIK: reported share count by period end. ``sources`` are lists of EDGAR
+    frames in order of preference, merged (a preferred source wins on the same date; a
+    lower one fills the dates it lacks). ``predecessors`` maps a CIK to the CIKs it took
+    over (e.g. Alphabet <- Google): their earlier history is prepended."""
+    per_source: list[dict[int, dict[pd.Timestamp, float]]] = []
+    for frames in sources:
+        merged: dict[int, dict[pd.Timestamp, float]] = {}
+        for frame in frames:
+            for cik, (end, val) in frame.items():
+                if val and val > 0:
+                    merged.setdefault(int(cik), {})[pd.Timestamp(end)] = float(val)
+        per_source.append(merged)
+
+    def raw(cik: int) -> dict[pd.Timestamp, float]:
+        found: dict[pd.Timestamp, float] = {}
+        for merged in per_source:
+            for k, v in merged.get(cik, {}).items():
+                # skip a lower-priority value within 45 days of a preferred one
+                if k not in found and all(abs((k - d).days) > 45 for d in found):
+                    found[k] = v
+        return found
+
+    ciks = {cik for merged in per_source for cik in merged}
+    out: dict[int, pd.Series] = {}
+    for cik in ciks:
+        values = raw(cik)
+        if not values:
+            continue
+        first = min(values)
+        for pred in (predecessors or {}).get(cik, ()):
+            for k, v in raw(int(pred)).items():
+                if k < first:
+                    values.setdefault(k, v)
+        out[cik] = pd.Series(values).sort_index()
+    return out
 
 
 def market_caps(
-    monthly_close: pd.DataFrame, ticker_cik: Mapping[str, int], shares: Mapping[int, pd.Series]
+    monthly_close: pd.DataFrame,
+    ticker_cik: Mapping[str, int],
+    shares: Mapping[int, pd.Series],
+    fallback_shares: Mapping[str, float] | None = None,
+    splits: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Month-end market cap per ticker: close x the latest share count public by then."""
+    """Month-end market cap per ticker: split-adjusted close x the latest share count public
+    by then, brought onto the same split basis (see :func:`split_adjust_shares`).
+
+    Before a company's first EDGAR share count, its first known count is used; a count older
+    than 15 months is stale (the company no longer files). Companies without any EDGAR count
+    (share classes reported separately) use ``fallback_shares`` (today's count, approximate)."""
     out = {}
+    fallback = fallback_shares or {}
     for ticker, cik in ticker_cik.items():
-        if ticker not in monthly_close or cik not in shares:
+        if ticker not in monthly_close:
             continue
-        s = shares[cik].copy()
+        if cik not in shares or shares[cik].empty:
+            if fallback.get(ticker):
+                out[ticker] = monthly_close[ticker] * float(fallback[ticker])
+            continue
+        events = splits[ticker] if splits is not None and ticker in splits else None
+        s = split_adjust_shares(shares[cik], events)
         s.index = s.index + pd.Timedelta(days=SHARES_LAG_DAYS)
-        aligned = s.reindex(s.index.union(monthly_close.index)).ffill(limit=None)
-        aligned = aligned.reindex(monthly_close.index)
-        # A share count older than 15 months is too stale to rank a company.
-        last_known = (
-            pd.Series(s.index, index=s.index)
-            .reindex(s.index.union(monthly_close.index))
-            .ffill()
-            .reindex(monthly_close.index)
-        )
-        fresh = (monthly_close.index - last_known).dt.days <= 460
-        out[ticker] = (monthly_close[ticker] * aligned).where(fresh)
+        grid = s.index.union(monthly_close.index)
+        aligned = s.reindex(grid).ffill().bfill().reindex(monthly_close.index)
+        # Stale after the last count (the company no longer files); gaps inside are bridged.
+        stale = (monthly_close.index - s.index[-1]).days > 460
+        out[ticker] = (monthly_close[ticker] * aligned).where(~stale)
     return pd.DataFrame(out, index=monthly_close.index)
 
 
@@ -386,16 +471,15 @@ def top_by_market_cap(
         row = row[row > 0]
         if row.empty:
             continue
-        order = sorted(row.index, key=lambda t: (-row[t], t not in preferred, t))
-        seen, chosen = set(), []
-        for t in order:
-            cik = ticker_cik.get(t)
-            if cik in seen:
-                continue
-            seen.add(cik)
-            chosen.append(t)
-            if len(chosen) == n:
-                break
+        best: dict[object, tuple[float, str]] = {}  # company -> (market cap, ticker)
+        for t in sorted(row.index, key=lambda t: (t not in preferred, t)):
+            cik = ticker_cik.get(t, t)
+            if cik not in best:  # preferred share class first, else alphabetical
+                best[cik] = (float(row[t]), t)
+            else:
+                best[cik] = (max(best[cik][0], float(row[t])), best[cik][1])
+        ranked = sorted(best.values(), key=lambda v: (-v[0], v[1]))
+        chosen = [t for _, t in ranked[:n]]
         out[date] = chosen
     return out
 

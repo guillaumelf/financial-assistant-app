@@ -40,7 +40,8 @@ echo 'SEC_USER_AGENT=Your Name your.email@example.com' >> .env
 
 - The value is sent only to `sec.gov`, as the HTTP `User-Agent` header (also accepted from the shell environment or `.streamlit/secrets.toml`).
 - Without it, the tab falls back to Yahoo Finance fundamentals and its backtest window shrinks to ~4 years.
-- Downloads are throttled below the SEC limit (10 requests/s) and cached on disk in `.cache/sec/` (git-ignored); the first load takes a few minutes, later ones a few seconds.
+- Downloads are throttled below the SEC limit (10 requests/s) and cached on disk in `.cache/sec/` (git-ignored), with the scored history of each company (recomputed only when a new annual report is filed): the very first load takes ~4 minutes, later ones ~40 s (a few seconds once in Streamlit's cache).
+- Past S&P 100 = the 100 largest market caps among the S&P 500 members of the time (Yahoo month-end close x SEC share count, brought onto Yahoo's split basis; companies that changed SEC identifier after a reorganisation, e.g. Google -> Alphabet, are linked in `config/stock_picking.json`).
 
 ## 3. AI agent setup
 

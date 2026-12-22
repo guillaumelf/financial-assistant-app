@@ -217,12 +217,22 @@ def company_facts(cik: int) -> dict[str, list]:
     return _cached(f"facts_{int(cik)}.json", FACTS_TTL, lambda: compact_facts(_get_json(url)))
 
 
-def diluted_shares_frame(year: int, quarter: int | None, *, current_year: int) -> dict[int, list]:
-    """Weighted diluted shares of every filer for a calendar quarter (``quarter`` 1-3) or
-    year (``None``): ``{cik: [end, shares]}``. Closed years are cached for 90 days."""
-    period = f"CY{year}" + (f"Q{quarter}" if quarter else "")
-    concept = "WeightedAverageNumberOfDilutedSharesOutstanding"
-    url = f"{BASE_DATA}/frames/us-gaap/{concept}/shares/{period}.json"
+# Share counts, in order of preference: weighted diluted, weighted basic, cover-page count.
+SHARE_SOURCES: tuple[tuple[str, str, bool], ...] = (
+    ("us-gaap", "WeightedAverageNumberOfDilutedSharesOutstanding", False),
+    ("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic", False),
+    ("dei", "EntityCommonStockSharesOutstanding", True),
+)
+
+
+def shares_frame(
+    taxonomy: str, concept: str, instant: bool, year: int, quarter: int | None, *, current_year: int
+) -> dict[int, list]:
+    """One share-count concept for every filer and a calendar period: a quarter (1-3, or
+    1-4 for an ``instant`` concept) or a year (``quarter=None``, durations only).
+    ``{cik: [end, shares]}``; closed years are cached for 90 days."""
+    period = f"CY{year}" + (f"Q{quarter}" if quarter else "") + ("I" if instant else "")
+    url = f"{BASE_DATA}/frames/{taxonomy}/{concept}/shares/{period}.json"
 
     def fetch() -> dict[str, list]:
         try:
@@ -234,5 +244,27 @@ def diluted_shares_frame(year: int, quarter: int | None, *, current_year: int) -
         return {str(d["cik"]): [d["end"], float(d["val"])] for d in raw.get("data", [])}
 
     ttl = DAY if year >= current_year - 1 else 90 * DAY
-    data = _cached(f"shares_{period}.json", ttl, fetch)
+    name = (
+        f"shares_{period}.json"
+        if concept == SHARE_SOURCES[0][1]
+        else f"shares_{concept}_{period}.json"
+    )
+    data = _cached(name, ttl, fetch)
     return {int(k): v for k, v in data.items()}
+
+
+def share_frames(first_year: int, current_year: int, on_step=None) -> list[list[dict[int, list]]]:
+    """All share-count frames since ``first_year``, one list per :data:`SHARE_SOURCES` entry."""
+    out = []
+    for taxonomy, concept, instant in SHARE_SOURCES:
+        quarters = (1, 2, 3, 4) if instant else (1, 2, 3, None)
+        frames = []
+        for year in range(first_year, current_year + 1):
+            for q in quarters:
+                if on_step:
+                    on_step(f"SEC share counts {year}{f' Q{q}' if q else ''} ({concept})")
+                frames.append(
+                    shares_frame(taxonomy, concept, instant, year, q, current_year=current_year)
+                )
+        out.append(frames)
+    return out

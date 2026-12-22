@@ -205,22 +205,42 @@ class QualityPlan:
         return ok.index[0] if len(ok) else calendar[-1]
 
 
+def merged_facts(cik: int, predecessors: tuple[int, ...] = ()) -> dict[str, list]:
+    """Company facts of ``cik`` plus those of the companies it took over."""
+    from src.data import sec_client
+
+    facts = {k: list(v) for k, v in sec_client.company_facts(cik).items()}
+    for pred in predecessors:
+        try:
+            for concept, rows in sec_client.company_facts(pred).items():
+                facts.setdefault(concept, []).extend(rows)
+        except sec_client.SecError as exc:
+            logger.warning("Predecessor CIK %s unavailable: %s", pred, exc)
+    return facts
+
+
 def _edgar_histories(
     tickers: Mapping[str, int],
     industry: Mapping[str, str],
     on_progress: ProgressFn | None,
     progress_span: tuple[float, float],
+    predecessors: Mapping[str, tuple[int, ...]] | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
     from src.data import sec_client
 
     histories, failures = {}, {}
     lo, hi = progress_span
+    preds = predecessors or {}
     with ThreadPoolExecutor(max_workers=EDGAR_WORKERS, thread_name_prefix="sec") as pool:
-        futures = {pool.submit(sec_client.company_facts, cik): t for t, cik in tickers.items()}
+        futures = {
+            pool.submit(merged_facts, cik, preds.get(t, ())): t for t, cik in tickers.items()
+        }
         for done, future in enumerate(as_completed(futures), start=1):
             ticker = futures[future]
             try:
-                histories[ticker] = qh.edgar_history(ticker, future.result(), industry.get(ticker))
+                histories[ticker] = qh.edgar_history(
+                    ticker, future.result(), industry.get(ticker), sec_client.CACHE_DIR
+                )
             except (sec_client.SecError, ValueError, KeyError, TypeError) as exc:
                 failures[ticker] = f"EDGAR: {exc}"
             if on_progress:
@@ -246,20 +266,32 @@ def _yahoo_histories(
     )
 
 
-def _ticker_ciks(membership) -> dict[str, int]:
-    """CIK for current members (Wikipedia) and for removed members whose ticker the SEC
-    still maps to the same company (recycled tickers are rejected)."""
+def _ticker_ciks(
+    membership, cfg: PickingConfig
+) -> tuple[dict[str, int], dict[str, tuple[int, ...]]]:
+    """CIK per ticker and the predecessor CIKs whose history extends it.
+
+    Current members use Wikipedia's CIK; when the SEC maps the ticker to another CIK (a new
+    holding company), the two histories are merged. Removed members keep the SEC's CIK only
+    if it still belongs to the same company (recycled tickers are rejected)."""
     from src.data import sec_client
 
     sec_map, titles = sec_client.ticker_ciks(), sec_client.ticker_titles()
     names = dict(zip(membership.intervals["ticker"], membership.intervals["name"], strict=True))
     out = dict(membership.cik)
+    preds = {t: tuple(c) for t, c in cfg.cik_predecessors.items()}
+    for ticker, cik in list(out.items()):
+        other = sec_map.get(ticker)
+        if other and other != cik:  # keep the newer (larger) CIK, the other extends it
+            new, old = max(cik, other), min(cik, other)
+            out[ticker] = new
+            preds[ticker] = tuple(dict.fromkeys((*preds.get(ticker, ()), old)))
     for ticker in membership.tickers:
         if ticker in out or ticker not in sec_map:
             continue
         if qh.same_company(names.get(ticker, ""), titles.get(ticker, "")):
             out[ticker] = sec_map[ticker]
-    return out
+    return out, preds
 
 
 def point_in_time_plan(
@@ -275,19 +307,42 @@ def point_in_time_plan(
     say(0.02, "S&P 500 membership history (Wikipedia)")
     membership = index_history.sp500_membership()
     say(0.05, "SEC company identifiers")
-    ticker_cik = _ticker_ciks(membership)
+    ticker_cik, ticker_preds = _ticker_ciks(membership, cfg)
     say(0.08, "Monthly prices of past and present S&P 500 members (Yahoo Finance)")
-    closes = yf_client.download_monthly_closes(tuple(sorted(ticker_cik)))
+    closes, splits = yf_client.download_monthly(tuple(sorted(ticker_cik)))
     this_year = pd.Timestamp.today().year
-    frames = []
-    periods = [(y, q) for y in range(FIRST_YEAR, this_year + 1) for q in (1, 2, 3, None)]
-    for k, (year, quarter) in enumerate(periods):
-        say(
-            0.2 + 0.15 * k / len(periods),
-            f"SEC share counts {year}{f' Q{quarter}' if quarter else ''}",
-        )
-        frames.append(sec_client.diluted_shares_frame(year, quarter, current_year=this_year))
-    caps = qh.market_caps(closes, ticker_cik, qh.shares_history(frames))
+    n_steps = len(sec_client.SHARE_SOURCES) * (this_year - FIRST_YEAR + 1) * 4
+    step = [0]
+
+    def on_step(text: str) -> None:
+        step[0] += 1
+        say(0.2 + 0.15 * step[0] / n_steps, text)
+
+    sources = sec_client.share_frames(FIRST_YEAR, this_year, on_step)
+    predecessor_ciks = {
+        ticker_cik[t]: preds for t, preds in ticker_preds.items() if t in ticker_cik
+    }
+    shares = qh.shares_history(sources, predecessor_ciks)
+    # Companies reporting each share class apart have no total in the frames: use today's
+    # Yahoo count (approximate, only used to rank by size).
+    today = pd.Timestamp.today()
+    no_shares = [  # no EDGAR count, or none for the last 15 months
+        t
+        for t in membership.members(today)
+        if t in ticker_cik
+        and t in closes
+        and (ticker_cik[t] not in shares or (today - shares[ticker_cik[t]].index[-1]).days > 460)
+    ]
+    for t in no_shares:
+        shares.pop(ticker_cik[t], None)
+    fallback = {}
+    if no_shares:
+        infos = yf_client.fetch_many(no_shares, yf_client.fetch_info)
+        for t, info in infos.results.items():
+            count = info.get("impliedSharesOutstanding") or info.get("sharesOutstanding")
+            if count:
+                fallback[t] = float(count)
+    caps = qh.market_caps(closes, ticker_cik, shares, fallback, splits)
     caps = caps.loc[pd.Timestamp(f"{FIRST_YEAR}-01-01") :]
     n = POINT_IN_TIME[universe] or len(caps.columns)
     rankings = qh.top_by_market_cap(
@@ -300,7 +355,11 @@ def point_in_time_plan(
         info = yf_client.fetch_many(missing, yf_client.fetch_info)
         industry.update({t: str(i.get("industry") or "") for t, i in info.results.items()})
     histories, failures = _edgar_histories(
-        {t: ticker_cik[t] for t in union}, industry, on_progress, (0.35, 0.95)
+        {t: ticker_cik[t] for t in union},
+        industry,
+        on_progress,
+        (0.35, 0.95),
+        ticker_preds,
     )
     names = dict(zip(membership.intervals["ticker"], membership.intervals["name"], strict=True))
     say(1.0, "Done")
@@ -342,7 +401,9 @@ def static_plan(
 
         info = yf_client.fetch_many(list(edgar), yf_client.fetch_info)
         industry = {t: str(i.get("industry") or "") for t, i in info.results.items()}
-        histories, failures = _edgar_histories(edgar, industry, on_progress, (0.0, 0.7))
+        histories, failures = _edgar_histories(
+            edgar, industry, on_progress, (0.0, 0.7), cfg.cik_predecessors
+        )
     rest = [t for t in tickers if t not in histories]
     if rest:
         more, more_fail = _yahoo_histories(rest, cfg.yahoo_lag_days, on_progress, (0.7, 1.0))

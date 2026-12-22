@@ -183,16 +183,29 @@ def test_asof_ignores_the_future_and_stale_reports():
 
 
 def test_split_adjusted_share_counts():
+    # Apple-like: 7:1 in 2014 and 4:1 in 2020; filings mix original and restated counts
+    splits = pd.Series([7.0, 4.0], index=pd.to_datetime(["2014-06-30", "2020-08-31"]))
     s = pd.Series(
-        [100.0, 99.0, 396.0, 395.0], index=pd.to_datetime(["2019", "2020", "2021", "2022"])
+        [900.0, 6400.0, 5800.0, 4700.0, 18600.0, 16000.0],
+        index=pd.to_datetime(
+            ["2013-03-31", "2013-06-30", "2015-03-31", "2019-03-31", "2019-09-30", "2022-03-31"]
+        ),
     )
-    out = qh.split_adjust_shares(s)
-    assert out.iloc[0] == pytest.approx(400.0) and out.iloc[-1] == 395.0
+    out = qh.split_adjust_shares(s, splits)
+    assert list(out) == [25200.0, 25600.0, 23200.0, 18800.0, 18600.0, 16000.0]
+    # a reverse split (GE 1:8) and no split at all
+    ge = pd.Series([10600.0, 1090.0], index=pd.to_datetime(["2015-12-31", "2022-12-31"]))
+    rev = pd.Series([0.125], index=pd.to_datetime(["2021-08-31"]))
+    assert list(qh.split_adjust_shares(ge, rev)) == [1325.0, 1090.0]
+    assert list(qh.split_adjust_shares(ge, None)) == [10600.0, 1090.0]
+    # a count tagged in thousands by mistake
+    nv = pd.Series([0.55, 550.0, 560.0], index=pd.to_datetime(["2009", "2010", "2011"]))
+    assert list(qh.split_adjust_shares(nv, None)) == [550.0, 550.0, 560.0]
 
 
 def test_top_by_market_cap_one_ticker_per_company():
     idx = pd.to_datetime(["2020-01-31"])
-    caps = pd.DataFrame({"GOOG": [10.0], "GOOGL": [10.0], "B": [5.0], "C": [1.0]}, index=idx)
+    caps = pd.DataFrame({"GOOG": [10.5], "GOOGL": [10.0], "B": [5.0], "C": [1.0]}, index=idx)
     out = qh.top_by_market_cap(
         caps,
         lambda d: ["GOOG", "GOOGL", "B", "C"],
@@ -208,9 +221,23 @@ def test_market_caps_use_public_share_counts_only():
         {"A": [10.0, 10.0, 10.0]}, index=pd.to_datetime(["2020-03-31", "2020-04-30", "2020-05-31"])
     )
     shares = {1: pd.Series([5.0], index=pd.to_datetime(["2020-03-31"]))}
-    caps = qh.market_caps(closes, {"A": 1}, shares)
-    assert np.isnan(caps["A"].iloc[0]) and np.isnan(caps["A"].iloc[1])  # not public yet
-    assert caps["A"].iloc[2] == 50.0
+    closes["B"] = 2.0
+    later = pd.Series([5.0, 8.0], index=pd.to_datetime(["2020-03-31", "2020-04-30"]))
+    caps = qh.market_caps(closes, {"A": 1, "B": 2}, {1: shares[1], 2: later}, {"B": 1.0})
+    assert list(caps["A"]) == [50.0, 50.0, 50.0]  # first known count used before it is public
+    assert list(caps["B"]) == [10.0, 10.0, 10.0]  # the April count is public mid-June only
+    fallback = qh.market_caps(closes, {"A": 1, "C": 3}, {}, {"C": 4.0})
+    assert "A" not in fallback and fallback.empty
+
+
+def test_share_history_priority_and_predecessors():
+    diluted = [{10: ["2016-03-31", 300.0]}, {10: ["2016-06-30", 300.0]}]
+    basic = [{20: ["2016-03-31", 50.0]}, {10: ["2015-03-31", 298.0]}, {10: ["2016-04-10", 1.0]}]
+    old = [{30: ["2012-03-31", 290.0]}, {30: ["2013-03-31", 295.0]}]
+    out = qh.shares_history([diluted, basic, old], {10: [30]})
+    # Google's history first; the basic count fills 2015; diluted wins near its own dates
+    assert list(out[10]) == [290.0, 295.0, 298.0, 300.0, 300.0]  # (2016-04-10 basic dropped)
+    assert list(out[20]) == [50.0]
 
 
 # ---------------------------------------------------------------------------
@@ -348,3 +375,19 @@ def test_share_classes_are_deduplicated():
         {"GOOG": h, "GOOGL": h.copy(), "X": other}, ["GOOG", "GOOGL", "X"], ("GOOGL",)
     )
     assert keep == ["GOOGL", "X"]
+
+
+def test_edgar_history_disk_cache(tmp_path, monkeypatch):
+    facts = merge(
+        fact_rows(GREAT, 2020, "a1", "2021-02-15"), fact_rows(POOR, 2021, "a2", "2022-02-15")
+    )
+    first = qh.edgar_history("AAA", facts, None, tmp_path)
+    assert (tmp_path / "history_AAA.json").exists()
+    calls = []
+    monkeypatch.setattr(qh, "score_fundamentals", lambda fd: calls.append(fd) or {})
+    again = qh.edgar_history("AAA", facts, None, tmp_path)
+    assert calls == []  # served from the cache
+    pd.testing.assert_frame_equal(first, again, check_freq=False)
+    changed = merge(facts, fact_rows(POOR, 2022, "a3", "2023-02-15"))
+    qh.edgar_history("AAA", changed, None, tmp_path)
+    assert calls  # new facts: recomputed
