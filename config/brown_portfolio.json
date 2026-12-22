@@ -1,0 +1,42 @@
+{
+  "_comment": "Enhanced Brown Portfolio: quadrant-driven ETF allocation (Gave-Darcet regime of Tab 3). Each quadrant has a 'priority' sleeve (one asset, or a two-asset mix whose first-asset share varies over 'mix_options') taking 'priority_shares' of the portfolio; the rest goes to the 'remainder' sleeve with fixed relative weights. Assets listed in 'avoid' must never be held in that quadrant, and gold and long bonds are never held together. Every combination of priority share (per quadrant) and mix option is simulated; the winner (max Calmar) gives the recommended allocation.",
+  "region": "United States",
+  "benchmark": "SPY",
+  "initial_capital": 10000,
+  "cost_rate": 0.001,
+  "priority_shares": [0.4, 0.55, 0.7, 0.85],
+  "assets": {
+    "NDX2X": {"ticker": "QLD", "label": "Nasdaq-100 x2 (QLD)"},
+    "SPX": {"ticker": "SPY", "label": "S&P 500 (SPY)"},
+    "GOLD": {"ticker": "GLD", "label": "Gold (GLD)"},
+    "LONG_BONDS": {"ticker": "TLT", "label": "Long Treasuries 20y+ (TLT)"},
+    "ENERGY": {"ticker": "IXC", "label": "MSCI World Energy (IXC)"},
+    "CASH": {"ticker": "BIL", "label": "T-Bills 1-3M (BIL)"}
+  },
+  "mutually_exclusive": [["GOLD", "LONG_BONDS"]],
+  "quadrants": {
+    "Disinflationary Boom": {
+      "priority": ["NDX2X"],
+      "remainder": {"SPX": 0.6, "LONG_BONDS": 0.4},
+      "avoid": ["GOLD", "CASH", "ENERGY"]
+    },
+    "Inflationary Boom": {
+      "priority": ["GOLD", "SPX"],
+      "mix_options": [0.3, 0.5, 0.7],
+      "remainder": {"ENERGY": 0.7, "CASH": 0.3},
+      "avoid": ["LONG_BONDS"]
+    },
+    "Inflationary Bust": {
+      "priority": ["ENERGY", "CASH"],
+      "mix_options": [0.3, 0.5, 0.7],
+      "remainder": {"GOLD": 1.0},
+      "avoid": ["LONG_BONDS", "NDX2X"]
+    },
+    "Deflationary Bust": {
+      "priority": ["LONG_BONDS"],
+      "remainder": {"CASH": 0.6, "SPX": 0.4},
+      "avoid": ["GOLD", "NDX2X", "ENERGY"]
+    }
+  },
+  "classic_brown": {"SPX": 0.25, "LONG_BONDS": 0.25, "GOLD": 0.25, "CASH": 0.25}
+}
