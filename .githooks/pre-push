@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Refuse direct pushes to protected branches: changes go through a pull request.
+# Enable once per clone with: git config core.hooksPath .githooks
+# Emergency bypass (avoid): git push --no-verify
+set -euo pipefail
+
+protected_regex='^refs/heads/(main|master)$'
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [[ "$remote_ref" =~ $protected_regex ]]; then
+    branch="${remote_ref#refs/heads/}"
+    echo "pre-push: direct push to '$branch' is blocked." >&2
+    echo "  Push a feature branch instead and open a pull request:" >&2
+    echo "    git switch -c feat/my-change && git push -u origin feat/my-change" >&2
+    exit 1
+  fi
+done
+
+exit 0
