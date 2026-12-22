@@ -500,7 +500,15 @@ def _status_columns(cfg: sp.PickingConfig) -> dict:
         "rsi": st.column_config.NumberColumn("RSI 14d", format="%.0f"),
     }
     for s in cfg.strategies:
-        columns[f"signal_{s.key}"] = st.column_config.CheckboxColumn(f"Buy now ({s.label})")
+        columns[f"state_{s.key}"] = st.column_config.TextColumn(
+            f"Status ({s.label})",
+            help=(
+                "🟢 buy at the next close · 🔵 signal in the last "
+                f"{sp.RECENT_SIGNAL_SESSIONS} sessions (already bought) · 🟠 below the band, "
+                "RSI low: a turn-up triggers a buy · 🟡 below the band but the RSI is already "
+                "up: no buy until it dips again · ⚪ inside or above the channel"
+            ),
+        )
         columns[f"last_{s.key}"] = st.column_config.DateColumn(
             f"Last signal ({s.label})", format="YYYY-MM-DD"
         )
@@ -525,6 +533,11 @@ def _render_today(
         st.info("No stock passes the criteria today.")
         return
     table = table.join(status.drop(columns=["name", "date"], errors="ignore"), how="left")
+    first = f"state_{cfg.strategies[0].key}" if cfg.strategies else ""
+    if first in table.columns:  # actionable first, then the deepest dips
+        order = {sp.STATE_SIGNAL: 0, sp.STATE_RECENT: 1, sp.STATE_WAITING: 2, sp.STATE_OUT: 4}
+        rank = table[first].map(order).fillna(3)
+        table = table.assign(_rank=rank).sort_values(["_rank", "channel_z"]).drop(columns="_rank")
     columns = {
         "name": st.column_config.TextColumn("Company"),
         "quality_score": st.column_config.NumberColumn("Quality Score", format="%.0f"),
@@ -543,7 +556,9 @@ def _render_today(
     )
     st.caption(
         f"A buy fires when the close is at or below the band **and** the RSI crosses back above "
-        f"{settings.rsi_threshold:g}; it is executed at the next close. Annual figures only (the "
+        f"{settings.rsi_threshold:g}; it is executed at the next close (🟢). 🟠 = in the zone, "
+        "waiting for the RSI to turn up; 🟡 = in the zone but the RSI is already above the "
+        "threshold, so no buy until it dips again. Annual figures only (the "
         "Quality Screener tab uses trailing-twelve-month margins, so scores can differ a little)."
     )
 
