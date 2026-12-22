@@ -17,7 +17,7 @@ RAW = json.loads(b.BROWN_CONFIG_PATH.read_text(encoding="utf-8"))
 CFG = b.parse_brown_config(RAW)
 FRICTIONLESS = dataclasses.replace(CFG, cost_rate=0.0, tax_rate=0.0)
 Q = list(b.QUADRANTS)
-N_MIX = 9  # 3 gold/S&P 500 splits x 3 energy/T-bills splits
+N_MIX = 45  # 3 gold/equity splits x 5 S&P 500/Nasdaq x2 splits x 3 energy/T-bills splits
 
 
 # ---------------------------------------------------------------------------
@@ -427,3 +427,32 @@ def test_cagr_objective_picks_the_highest_return(market):
         >= (calmar.reference_metrics.loc["Enhanced Brown (winner)", "cagr_pct"])
     )
     assert calmar.objective is b.Objective.CALMAR  # default
+
+
+def test_inflationary_boom_splits_equities_between_spx_and_nasdaq_x2():
+    tpl = CFG.quadrants[Quadrant.INFLATIONARY_BOOM]
+    assert tpl.split == ("SPX", "NDX2X") and tpl.split_options == (0, 0.25, 0.5, 0.75, 1)
+    qi = list(b.QUADRANTS).index(Quadrant.INFLATIONARY_BOOM)
+    keys = CFG.asset_keys
+    for split, ndx in [(0.0, 0.0), (0.5, 0.21), (1.0, 0.42)]:
+        mix = [1.0, 0.3, 0.3, 1.0]
+        s = [0.0] * 4
+        s[qi] = split
+        spec = b.StrategySpec(tuple(mix), priority=(0.6,) * 4, split=tuple(s))
+        w = dict(zip(keys, spec.weights(CFG)[qi], strict=True))
+        # 60% priority sleeve: 30% gold / 70% equities, then equities split SPY / QLD.
+        assert w["GOLD"] == pytest.approx(0.18)
+        assert w["NDX2X"] == pytest.approx(ndx)
+        assert w["SPX"] + w["NDX2X"] == pytest.approx(0.42)
+        assert sum(w.values()) == pytest.approx(1.0)
+    label = spec.label(CFG)
+    assert "I-Boom SPY/QLD 0%/100%" in label
+
+
+def test_restrict_maps_unseen_quadrants_to_defaults_instead_of_dropping():
+    spec = b.StrategySpec((1.0, 0.7, 0.3, 1.0), priority=(0.4,) * 4, split=(0.0, 1.0, 0.0, 0.0))
+    (kept,) = b.restrict_to_observed([spec], CFG, observed={2})
+    d_priority, d_mix = b.default_spec_values(CFG)
+    assert kept.priority[1] == d_priority[1]
+    assert kept.mix[1] == d_mix[1] and kept.split[1] == b.default_split_values(CFG)[1]
+    assert kept.priority[2] == 0.4 and kept.mix[2] == 0.3  # observed quadrant untouched

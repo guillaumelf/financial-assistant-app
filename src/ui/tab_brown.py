@@ -143,7 +143,9 @@ def _render_best_by_rule(result: b.BrownResult) -> None:
         "Rank among all strategies (1 = winner). *Fixed per quadrant*: one priority share per "
         "quadrant (D-Boom / I-Boom / I-Bust / D-Bust). *Driven by coordinates*: the priority "
         "share grows from its minimum near the axes to its maximum deep in the quadrant's "
-        "corner. *mix* = split of two-asset priorities (Gold/S&P 500, Energy/T-bills)."
+        "corner. *mix* = split of two-asset priorities (Gold/equities, Energy/T-bills); "
+        "*SPY/QLD* = how the inflationary-boom equities are split between the S&P 500 and "
+        "the Nasdaq-100 x2."
     )
 
 

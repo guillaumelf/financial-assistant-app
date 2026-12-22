@@ -1,5 +1,5 @@
 {
-  "_comment": "Enhanced Brown Portfolio: quadrant-driven ETF allocation (Gave-Darcet regime of Tab 3). Each quadrant has a 'priority' sleeve (one asset, or a two-asset mix whose first-asset share varies over 'mix_options') taking 'priority_shares' of the portfolio; the rest goes to the 'remainder' sleeve with fixed relative weights. Assets listed in 'avoid' must never be held in that quadrant, and gold and long bonds are never held together. Every combination of priority share (per quadrant, or coordinate-driven: see 'dynamic'), mix option and rebalancing rule is simulated after trading costs ('cost_rate' of the traded amount) and French flat tax ('tax_rate' on realised gains only: ETFs treated as accumulating; values shown as if liquidated); the winner (max Calmar) gives the recommended allocation.",
+  "_comment": "Enhanced Brown Portfolio: quadrant-driven ETF allocation (Gave-Darcet regime of Tab 3). Each quadrant has a 'priority' sleeve (one asset, or a two-asset mix whose first-asset share varies over 'mix_options') taking 'priority_shares' of the portfolio; the rest goes to the 'remainder' sleeve with fixed relative weights. Assets listed in 'avoid' must never be held in that quadrant, and gold and long bonds are never held together. Every combination of priority share (per quadrant, or coordinate-driven: see 'dynamic'), mix option and rebalancing rule is simulated after trading costs ('cost_rate' of the traded amount) and French flat tax ('tax_rate' on realised gains only: ETFs treated as accumulating; values shown as if liquidated); the winner (max Calmar) gives the recommended allocation. Optional 'split' {asset, into, options}: share of 'asset' moved to 'into' (each option is a grid value), e.g. the inflationary-boom S&P 500 / Nasdaq-100 x2 split.",
   "region": "United States",
   "benchmark": "SPY",
   "initial_capital": 10000,
@@ -32,6 +32,7 @@
     },
     "Inflationary Boom": {
       "priority": ["GOLD", "SPX"],
+      "split": {"asset": "SPX", "into": "NDX2X", "options": [0, 0.25, 0.5, 0.75, 1]},
       "mix_options": [0.3, 0.5, 0.7],
       "remainder": {"ENERGY": 0.7, "CASH": 0.3},
       "avoid": ["LONG_BONDS"]

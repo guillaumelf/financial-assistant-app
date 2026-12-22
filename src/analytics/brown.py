@@ -6,7 +6,8 @@ favoured by the current macro quadrant (Tab 3's regime, point-in-time) and, abov
 *avoids* the ones it penalises:
 
 * Disinflationary boom -> priority Nasdaq-100 x2, almost no cash, no gold.
-* Inflationary boom    -> priority gold / S&P 500 mix, no long bonds.
+* Inflationary boom    -> priority gold / equities mix (equities = S&P 500 and/or
+  Nasdaq-100 x2, split tested by the grid), no long bonds.
 * Inflationary bust    -> priority world energy / T-bills mix (+ gold), no long bonds.
 * Deflationary bust    -> priority long bonds (+ cash), no gold.
 * Gold and long bonds are never held at the same time.
@@ -16,7 +17,8 @@ the strategies differ by:
 
 * weighting: **fixed** priority share per quadrant, or **dynamic** — the share grows from a
   minimum near the axes to a maximum deep in the quadrant's corner (from the X/Y coordinates);
-* the split of two-asset priorities (gold/S&P 500, energy/T-bills);
+* the split of two-asset priorities (gold/equities, energy/T-bills);
+* the S&P 500 / Nasdaq-100 x2 split of the inflationary-boom equities;
 * the rebalancing rule: every month, every 3 months, once a year or on quadrant change.
 
 Realistic frictions for a French taxable account (CTO): ``cost_rate`` of every traded amount,
@@ -133,6 +135,13 @@ class QuadrantTemplate:
     remainder: dict[str, float]
     avoid: tuple[str, ...] = ()
     mix_options: tuple[float, ...] = (1.0,)
+    split: tuple[str, str] | None = None  # (asset, alternative): part of asset moved to alt
+    split_options: tuple[float, ...] = (0.0,)  # share of ``asset`` moved to the alternative
+
+    @property
+    def variants(self) -> list[tuple[float, float]]:
+        """Every (mix, split) combination the grid tests for this quadrant."""
+        return list(itertools.product(self.mix_options, self.split_options))
 
     def weights(self, priority_share: float, mix: float) -> dict[str, float]:
         """Target weights for a priority share and a first-asset share of the priority mix."""
@@ -148,8 +157,11 @@ class QuadrantTemplate:
             out[asset] = out.get(asset, 0.0) + rest * share
         return out
 
-    def poles(self, mix: float, keys: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
-        """``(P, R)`` with ``weights = share * P + (1 - share) * R`` (linear in the share)."""
+    def poles(
+        self, mix: float, keys: Sequence[str], split: float = 0.0
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """``(P, R)`` with ``weights = share * P + (1 - share) * R`` (linear in the share);
+        ``split`` moves that part of the split asset's weight to its alternative."""
         keys = list(keys)
         p, r = np.zeros(len(keys)), np.zeros(len(keys))
         if len(self.priority) == 1:
@@ -159,6 +171,12 @@ class QuadrantTemplate:
             p[keys.index(self.priority[1])] = 1.0 - mix
         for asset, share in self.remainder.items():
             r[keys.index(asset)] += share
+        if self.split is not None and split:
+            src, dst = keys.index(self.split[0]), keys.index(self.split[1])
+            for vec in (p, r):
+                moved = vec[src] * split
+                vec[src] -= moved
+                vec[dst] += moved
         return p, r
 
 
@@ -207,8 +225,13 @@ def parse_brown_config(raw: Mapping) -> BrownConfig:
         remainder = {k: float(v) for k, v in spec["remainder"].items()}
         if abs(sum(remainder.values()) - 1.0) > 1e-9:
             raise BrownConfigError(f"{quadrant.value}: remainder shares must sum to 1")
+        split_raw = spec.get("split")
+        split = (str(split_raw["asset"]), str(split_raw["into"])) if split_raw else None
+        split_options = (
+            tuple(float(s) for s in split_raw.get("options", [0.0])) if split_raw else (0.0,)
+        )
         templates[quadrant] = QuadrantTemplate(
-            priority, remainder, tuple(spec.get("avoid", [])), mix
+            priority, remainder, tuple(spec.get("avoid", [])), mix, split, split_options
         )
     try:
         rebalancing = tuple(Rebalance(r) for r in raw.get("rebalancing", ["monthly"]))
@@ -255,6 +278,13 @@ def validate_config(cfg: BrownConfig) -> None:
     """Every weight set the grid can produce must respect the user's rules."""
     for quadrant, tpl in cfg.quadrants.items():
         used = set(tpl.priority) | set(tpl.remainder)
+        if tpl.split is not None:
+            if tpl.split[0] not in used:
+                raise BrownConfigError(f"{quadrant.value}: split asset {tpl.split[0]} not held")
+            if not all(0 <= s <= 1 for s in tpl.split_options):
+                raise BrownConfigError(f"{quadrant.value}: split options must be in [0, 1]")
+            if any(tpl.split_options):
+                used.add(tpl.split[1])
         unknown = used - set(cfg.assets)
         if unknown:
             raise BrownConfigError(f"{quadrant.value}: unknown assets {sorted(unknown)}")
@@ -306,11 +336,16 @@ class StrategySpec:
     priority: tuple[float, ...] = ()  # FIXED: priority share per quadrant
     share_range: tuple[float, float] = (0.0, 0.0)  # DYNAMIC: share near axes -> in corners
     scale_pct: float = 0.0  # DYNAMIC: axis distance giving tanh(1) = 76% of the move
+    split: tuple[float, ...] = ()  # per quadrant: share of the split asset moved (default 0)
+
+    def split_of(self, qi: int) -> float:
+        return self.split[qi] if self.split else 0.0
 
     def poles(self, cfg: BrownConfig) -> tuple[np.ndarray, np.ndarray]:
         """``(P, R)`` arrays of shape ``(Q, A)`` (priority / remainder sleeve weights)."""
         pairs = [
-            cfg.quadrants[q].poles(self.mix[qi], cfg.asset_keys) for qi, q in enumerate(QUADRANTS)
+            cfg.quadrants[q].poles(self.mix[qi], cfg.asset_keys, self.split_of(qi))
+            for qi, q in enumerate(QUADRANTS)
         ]
         return np.stack([p for p, _ in pairs]), np.stack([r for _, r in pairs])
 
@@ -340,12 +375,19 @@ class StrategySpec:
             return self.quadrant_weights(cfg, self.priority)
         return self.quadrant_weights(cfg, [self.share_range[1]] * len(QUADRANTS))
 
-    def label(self) -> str:
+    def label(self, cfg: BrownConfig | None = None) -> str:
         mixes = [
             f"{SHORT_NAMES[q]} {self.mix[qi]:.0%}/{1 - self.mix[qi]:.0%}"
             for qi, q in enumerate(QUADRANTS)
             if self.mix[qi] != 1.0
         ]
+        if cfg is not None:  # e.g. "I-Boom SPY/QLD 50%/50%"
+            for qi, q in enumerate(QUADRANTS):
+                tpl = cfg.quadrants[q]
+                if tpl.split is not None and len(tpl.split_options) > 1:
+                    src, dst = (cfg.assets[k] for k in tpl.split)
+                    s = self.split_of(qi)
+                    mixes.append(f"{SHORT_NAMES[q]} {src}/{dst} {1 - s:.0%}/{s:.0%}")
         if self.weighting is Weighting.FIXED:
             head = " | ".join(
                 f"{SHORT_NAMES[q]} {self.priority[qi]:.0%}" for qi, q in enumerate(QUADRANTS)
@@ -357,56 +399,63 @@ class StrategySpec:
         return f"{head}{mix_text} · {self.rebalance.label.lower()}"
 
 
+def _middle(values: Sequence[float]) -> float:
+    return values[len(values) // 2]
+
+
 def default_spec_values(cfg: BrownConfig) -> tuple[tuple[float, ...], tuple[float, ...]]:
     """Middle grid value per quadrant: used for quadrants never observed in the window."""
-    shares = cfg.priority_shares
-    priority = tuple(shares[len(shares) // 2] for _ in QUADRANTS)
-    mix = tuple(
-        cfg.quadrants[q].mix_options[len(cfg.quadrants[q].mix_options) // 2] for q in QUADRANTS
-    )
+    priority = tuple(_middle(cfg.priority_shares) for _ in QUADRANTS)
+    mix = tuple(_middle(cfg.quadrants[q].mix_options) for q in QUADRANTS)
     return priority, mix
+
+
+def default_split_values(cfg: BrownConfig) -> tuple[float, ...]:
+    return tuple(_middle(cfg.quadrants[q].split_options) for q in QUADRANTS)
 
 
 def restrict_to_observed(
     specs: Sequence[StrategySpec], cfg: BrownConfig, observed: set[int]
 ) -> list[StrategySpec]:
-    """Drop grid points that only differ in quadrants never observed (identical paths):
-    those quadrants keep the middle grid value."""
+    """Quadrants never observed do not change a path: give them the middle grid value and
+    drop the duplicates this creates (order kept)."""
     d_priority, d_mix = default_spec_values(cfg)
+    d_split = default_split_values(cfg)
 
-    def keep(s: StrategySpec) -> bool:
-        for qi in range(len(QUADRANTS)):
-            if qi in observed:
-                continue
-            if s.mix[qi] != d_mix[qi]:
-                return False
-            if s.weighting is Weighting.FIXED and s.priority[qi] != d_priority[qi]:
-                return False
-        return True
+    def pick(values: Sequence[float], defaults: Sequence[float]) -> tuple[float, ...]:
+        return tuple(v if qi in observed else defaults[qi] for qi, v in enumerate(values))
 
-    return [s for s in specs if keep(s)]
+    def normalise(s: StrategySpec) -> StrategySpec:
+        split = tuple(s.split_of(qi) for qi in range(len(QUADRANTS)))
+        priority = pick(s.priority, d_priority) if s.weighting is Weighting.FIXED else ()
+        return dataclasses.replace(
+            s, mix=pick(s.mix, d_mix), split=pick(split, d_split), priority=priority
+        )
+
+    return list(dict.fromkeys(normalise(s) for s in specs))
 
 
 def strategy_grid(cfg: BrownConfig) -> list[StrategySpec]:
     """Fixed grid (priority share per quadrant) and dynamic grid (share range, scale), each
-    crossed with the mix options and the rebalancing rules."""
-    mixes = list(itertools.product(*(cfg.quadrants[q].mix_options for q in QUADRANTS)))
+    crossed with the mix and split options and the rebalancing rules."""
+    combos = itertools.product(*(cfg.quadrants[q].variants for q in QUADRANTS))
+    mixes = [(tuple(m for m, _ in c), tuple(s for _, s in c)) for c in combos]
     specs = [
-        StrategySpec(tuple(m), reb, Weighting.FIXED, tuple(p))
+        StrategySpec(m, reb, Weighting.FIXED, tuple(p), split=s)
         for reb in cfg.rebalancing
         for p in itertools.product(*[cfg.priority_shares] * len(QUADRANTS))
-        for m in mixes
+        for m, s in mixes
     ]
     dyn = cfg.dynamic
     if dyn is not None:
         specs += [
-            StrategySpec(tuple(m), reb, Weighting.DYNAMIC, (), (lo, hi), scale)
+            StrategySpec(m, reb, Weighting.DYNAMIC, (), (lo, hi), scale, s)
             for reb in cfg.rebalancing
             for lo in dyn.min_shares
             for hi in dyn.max_shares
             if lo < hi
             for scale in dyn.scales_pct
-            for m in mixes
+            for m, s in mixes
         ]
     return specs
 
@@ -765,7 +814,7 @@ def run_brown(
     metrics = path_metrics(paths, dates, cash)
     metrics["costs_usd"] = costs * cfg.initial_capital
     metrics["taxes_usd"] = taxes * cfg.initial_capital
-    metrics.insert(0, "strategy", [s.label() for s in specs])
+    metrics.insert(0, "strategy", [s.label(cfg) for s in specs])
     metrics.insert(1, "weighting", [s.weighting.label for s in specs])
     metrics.insert(2, "rebalancing", [s.rebalance.label for s in specs])
     order = metrics.sort_values(objective.sort_columns, ascending=False, kind="stable").index
