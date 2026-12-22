@@ -17,7 +17,7 @@ RAW = json.loads(b.BROWN_CONFIG_PATH.read_text(encoding="utf-8"))
 CFG = b.parse_brown_config(RAW)
 FRICTIONLESS = dataclasses.replace(CFG, cost_rate=0.0, tax_rate=0.0)
 Q = list(b.QUADRANTS)
-N_MIX = 45  # 3 gold/equity splits x 5 S&P 500/Nasdaq x2 splits x 3 energy/T-bills splits
+N_MIX = 27  # 3 gold/equity splits x 3 S&P 500/Nasdaq x2 splits x 3 energy/T-bills splits
 
 
 # ---------------------------------------------------------------------------
@@ -431,7 +431,11 @@ def test_cagr_objective_picks_the_highest_return(market):
 
 def test_inflationary_boom_splits_equities_between_spx_and_nasdaq_x2():
     tpl = CFG.quadrants[Quadrant.INFLATIONARY_BOOM]
-    assert tpl.split == ("SPX", "NDX2X") and tpl.split_options == (0, 0.25, 0.5, 0.75, 1)
+    assert tpl.split == ("SPX", "NDX2X") and tpl.split_options == (
+        0,
+        0.25,
+        0.5,
+    )  # Nasdaq x2 capped at 50%
     qi = list(b.QUADRANTS).index(Quadrant.INFLATIONARY_BOOM)
     keys = CFG.asset_keys
     for split, ndx in [(0.0, 0.0), (0.5, 0.21), (1.0, 0.42)]:

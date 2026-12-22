@@ -32,7 +32,7 @@
     },
     "Inflationary Boom": {
       "priority": ["GOLD", "SPX"],
-      "split": {"asset": "SPX", "into": "NDX2X", "options": [0, 0.25, 0.5, 0.75, 1]},
+      "split": {"asset": "SPX", "into": "NDX2X", "options": [0, 0.25, 0.5]},
       "mix_options": [0.3, 0.5, 0.7],
       "remainder": {"ENERGY": 0.7, "CASH": 0.3},
       "avoid": ["LONG_BONDS"]

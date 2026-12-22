@@ -7,7 +7,8 @@ favoured by the current macro quadrant (Tab 3's regime, point-in-time) and, abov
 
 * Disinflationary boom -> priority Nasdaq-100 x2, almost no cash, no gold.
 * Inflationary boom    -> priority gold / equities mix (equities = S&P 500 and/or
-  Nasdaq-100 x2, split tested by the grid), no long bonds.
+  Nasdaq-100 x2, at most 50% Nasdaq x2, split tested by the grid), no long
+  bonds.
 * Inflationary bust    -> priority world energy / T-bills mix (+ gold), no long bonds.
 * Deflationary bust    -> priority long bonds (+ cash), no gold.
 * Gold and long bonds are never held at the same time.
