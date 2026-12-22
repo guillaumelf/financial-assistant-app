@@ -1,0 +1,79 @@
+{
+  "_comment": "Stock Picking Quality/Value: monthly DCA of 'monthly_contribution' USD. Passive = S&P 500 (benchmark, accumulating ETF). Active = quality stocks (see default_strategy) bought only when a stock sits in the lower part of its trailing regression channel ('channel_days' trading days, linear fit on adjusted closes) AND its RSI ('rsi_window', simple means) crosses back above 'rsi_threshold' (bullish reversal); all available cash is spent at the next close, spread to keep the portfolio as equal-weighted as possible; a line is sold only when its Quality Score falls below the threshold (flat tax on the realised gain, losses carried forward). Idle cash earns the 'cash_proxy' return (taxed). Dividends are paid in cash, net of the French flat tax, and reinvested by the strategy. Fees follow Interactive Brokers Pro 'Tiered' pricing (monthly volume tiers, minimum and maximum per order, third-party fees) plus an FX conversion fee for non-USD stocks.",
+  "default_pool": {
+    "AAPL": "Apple",
+    "GOOGL": "Alphabet A",
+    "NVDA": "Nvidia",
+    "AMZN": "Amazon",
+    "META": "Meta",
+    "MSFT": "Microsoft",
+    "AVGO": "Broadcom",
+    "V": "Visa",
+    "MA": "Mastercard",
+    "BKNG": "Booking"
+  },
+  "default_strategy": {
+    "_comment": "Default (no hindsight): at each date, the 'top_n' stocks of the point-in-time 'universe' (sp100 = the 100 largest S&P 500 members by market cap at each month-end; sp500; eurostoxx50 = current members, Yahoo data only) ranked by Quality Score (then ROIC), computed only from the annual reports filed by that date (SEC EDGAR, else Yahoo Finance), are the buy candidates if their score is >= 'min_quality_score'; a held line is sold in full when its known score falls below 'min_quality_score'. mode 'manual' uses the editable pool below instead.",
+    "mode": "quality_top",
+    "universe": "sp100",
+    "top_n": 20,
+    "min_quality_score": 60,
+    "min_roic": 15,
+    "min_earnings_growth": 12,
+    "max_net_debt_ebitda": 2,
+    "max_pe_vs_median": 1,
+    "max_peg": 1.5
+  },
+  "yahoo_lag_days": 90,
+  "min_score_coverage": 0.8,
+  "share_class_preference": ["GOOGL", "BRK-B", "FOXA", "NWSA"],
+  "cik_predecessors": {
+    "_comment": "SEC CIKs of companies taken over by a reorganisation (new holding company / redomiciliation), checked on EDGAR: their filings and share counts extend the current company's history.",
+    "GOOGL": [1288776],
+    "GOOG": [1288776],
+    "DIS": [1001039],
+    "MDT": [64670],
+    "LIN": [884905],
+    "AVGO": [1649338, 1441634],
+    "CI": [701221],
+    "XOM": [34088],
+    "BLK": [1364742],
+    "APA": [6769],
+    "SKYD": [813828]
+  },
+  "benchmark": "SPY",
+  "cash_proxy": "BIL",
+  "monthly_contribution": 1000,
+  "tax_rate": 0.314,
+  "channel_days": 756,
+  "rsi_window": 14,
+  "rsi_threshold": 30,
+  "min_order_usd": 10,
+  "max_position_weight": 0.05,
+  "cap_from_lines": 5,
+  "default_years": 10,
+  "strategies": [
+    {"key": "lower_1std", "label": "Quality below -1 std", "std": 1},
+    {"key": "lower_2std", "label": "Quality below -2 std", "std": 2}
+  ],
+  "fees": {
+    "_comment": "IBKR Pro Tiered (interactivebrokers.com/en/pricing/commissions-stocks.php, checked 2026-12). 'tiers' = [monthly volume upper bound (shares for per_share, trade value in local currency for pct_value), rate]; null = no upper bound. Third-party fees are passed through on Tiered pricing: clearing (NSCC/DTC 0.0002) + typical exchange fee for a marketable order (~0.003) per US share, NYSE/FINRA pass-through on the commission. Other currencies use the EUR schedule in their own currency.",
+    "USD": {
+      "kind": "per_share",
+      "tiers": [[300000, 0.0035], [3000000, 0.002], [20000000, 0.0015], [100000000, 0.001], [null, 0.0005]],
+      "min_per_order": 0.35,
+      "max_pct_of_value": 0.01,
+      "third_party_per_share": 0.0032,
+      "pass_through_pct_of_commission": 0.000735
+    },
+    "EUR": {
+      "kind": "pct_value",
+      "tiers": [[50000000, 0.0005], [100000000, 0.0003], [500000000, 0.0002], [null, 0.00015]],
+      "min_per_order": 1.25,
+      "max_pct_of_value": 0.005,
+      "third_party_per_share": 0.0,
+      "pass_through_pct_of_commission": 0.0
+    },
+    "fx": {"pct_of_value": 0.00002, "min_usd": 2.0}
+  }
+}

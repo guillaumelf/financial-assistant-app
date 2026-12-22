@@ -1,4 +1,4 @@
-"""Tab 3 — Gave-Darcet macro quadrants with region selector."""
+"""Tab 4 — Gave-Darcet macro quadrants with region selector."""
 
 from __future__ import annotations
 

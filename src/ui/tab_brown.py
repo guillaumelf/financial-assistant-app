@@ -1,4 +1,4 @@
-"""Tab 4 — Enhanced Brown Portfolio: quadrant-driven ETF allocation, simulated as a grid."""
+"""Tab 5 — Enhanced Brown Portfolio: quadrant-driven ETF allocation, simulated as a grid."""
 
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ def _render_recommendation(result: b.BrownResult) -> None:
             c1, c2 = st.columns(2)
             c1.metric("Growth axis", f"{daily[X_COL]:+.1f}%")
             c2.metric("Inflation axis", f"{daily[Y_COL]:+.1f}%")
-            st.caption(f"Regime as of {today:%d %b %Y} (Tab 3 method, United States).")
+            st.caption(f"Regime as of {today:%d %b %Y} (Macro Quadrants method, United States).")
             avoided = result.cfg.quadrants[quadrant].avoid
             if avoided:
                 st.markdown("**Avoid:** " + " · ".join(result.cfg.labels[a] for a in avoided))
@@ -158,9 +158,9 @@ def render() -> None:
     st.markdown(
         "Harry Browne's Permanent Portfolio holds stocks, long bonds, gold and cash in equal "
         "parts. This **enhanced** version tilts the mix towards the assets favoured by the "
-        "current Gave-Darcet quadrant (Tab 3) and avoids the ones it penalises — never gold and "
-        "long bonds together. Thousands of variants (weights, rebalancing rule) are simulated "
-        "on a French taxable account (CTO); the best one for the chosen objective — "
+        "current Gave-Darcet quadrant (Macro Quadrants tab) and avoids the ones it penalises — "
+        "never gold and long bonds together. Thousands of variants (weights, rebalancing rule) "
+        "are simulated on a French taxable account (CTO); the best one for the chosen objective — "
         "**Calmar ratio** (CAGR / max drawdown, default) or **CAGR** — gives the recommended "
         "allocation."
     )

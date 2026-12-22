@@ -241,6 +241,25 @@ def fetch_price_history(ticker: str, period: str = "10y") -> pd.DataFrame:
 
 
 @st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+def fetch_trading_history(ticker: str) -> pd.DataFrame:
+    """Full daily history for trading simulations: ``Close`` (split-adjusted, the price
+    actually paid), ``Adj Close`` (dividends reinvested) and cash ``Dividends`` per share on
+    their ex-date. Timezone-naive index."""
+    hist = with_retry(
+        lambda: yf.Ticker(ticker).history(period="max", auto_adjust=False, actions=True)
+    )
+    if hist is None or hist.empty or "Close" not in hist.columns:
+        raise DataUnavailableError(f"{ticker}: no price history")
+    hist = flatten_columns(hist)
+    if "Adj Close" not in hist.columns:
+        hist["Adj Close"] = hist["Close"]
+    if "Dividends" not in hist.columns:
+        hist["Dividends"] = 0.0
+    out = hist[["Close", "Adj Close", "Dividends"]].dropna(subset=["Close"])
+    return _naive_index(out).sort_index()
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
 def download_closes(tickers: tuple[str, ...], period: str = "max") -> pd.DataFrame:
     """Batch-download daily adjusted closes for several tickers (one column per ticker).
 
@@ -321,3 +340,48 @@ def fetch_many[T](
     # Preserve the caller's ticker order.
     outcome.results = {t: outcome.results[t] for t in unique if t in outcome.results}
     return outcome
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+def download_monthly(
+    tickers: tuple[str, ...], chunk: int = 100
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Month-end split-adjusted closes (not dividend-adjusted) and split ratios (0 = none)
+    for many tickers, indexed by month-end. Downloaded in chunks; tickers Yahoo cannot serve
+    are left out."""
+    closes, splits = [], []
+    for i in range(0, len(tickers), chunk):
+        part = list(tickers[i : i + chunk])
+        raw = with_retry(
+            lambda part=part: yf.download(
+                part,
+                period="max",
+                interval="1mo",
+                auto_adjust=False,
+                actions=True,
+                progress=False,
+                threads=True,
+                group_by="column",
+            )
+        )
+        if raw is None or raw.empty:
+            continue
+        raw = _naive_index(raw)
+        closes.append(extract_closes(raw, part))
+        if isinstance(
+            raw.columns, pd.MultiIndex
+        ) and "Stock Splits" in raw.columns.get_level_values(0):
+            sp = raw.xs("Stock Splits", axis=1, level=0).copy()
+            sp.columns = [str(c) for c in sp.columns]
+            splits.append(sp.reindex(columns=part).astype(float))
+    if not closes:
+        return pd.DataFrame(), pd.DataFrame()
+
+    def month_end(df: pd.DataFrame, how: str) -> pd.DataFrame:
+        df = df.sort_index()
+        df.index = df.index + pd.offsets.MonthEnd(0)
+        return df.groupby(level=0).last() if how == "last" else df.groupby(level=0).max()
+
+    close = month_end(pd.concat(closes, axis=1), "last").dropna(axis=1, how="all")
+    split = month_end(pd.concat(splits, axis=1), "max").fillna(0.0) if splits else pd.DataFrame()
+    return close, split.reindex(columns=close.columns).fillna(0.0)

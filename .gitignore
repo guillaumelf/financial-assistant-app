@@ -8,3 +8,5 @@ __pycache__/
 .env.*
 # User-edited watchlist (persisted from the UI)
 config/user_watchlist.json
+# Downloaded data caches (SEC EDGAR)
+.cache/

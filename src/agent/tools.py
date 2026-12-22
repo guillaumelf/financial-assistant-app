@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from src.agent import picking_tools as pk
 from src.agent.mcp_client import McpToolbox, McpToolError
 from src.analytics import macro_quadrants as mq
 from src.analytics import opportunity as op
@@ -73,6 +74,11 @@ class AgentContext:
     # Written by ``update_session_watchlist``; applied by the UI after the agent turn.
     watchlist_changed: bool = False
     watchlist_override: dict[str, str] | None = None
+    # Stock Picking Quality/Value strategy (session); written by the picking tools.
+    picking_settings: Any = None  # StrategySettings; None = default
+    picking_results: dict[str, Any] | None = None  # last simulation summary shown in the tab
+    picking_changed: bool = False
+    picking_override: Any = None  # StrategySettings to apply; None = restore the default
 
 
 # ---------------------------------------------------------------------------
@@ -530,6 +536,109 @@ NATIVE_TOOLS: tuple[ToolSpec, ...] = (
         ),
         update_session_watchlist,
     ),
+    ToolSpec(
+        "get_stock_picking_strategy",
+        "Current strategy of the Stock Picking Quality/Value tab (how stocks are selected, "
+        "bought and sold), the settings that can be changed, filter examples and the last "
+        "backtest results. Call it first for any question about that tab.",
+        _schema({}),
+        pk.get_stock_picking_strategy,
+    ),
+    ToolSpec(
+        "update_stock_picking_strategy",
+        "Change the Stock Picking Quality/Value strategy for this session (unspecified "
+        "settings are kept): selection mode, universe ('S&P 100', 'S&P 500', 'Euro Stoxx 50'), "
+        "number of buy candidates, minimum Quality Score to buy and keep, entry filters "
+        "(ROIC, earnings growth, margins, net debt / EBITDA), valuation filters (P/E vs its "
+        "5-year median, forward P/E, PEG), RSI turn-up level, regression "
+        "channel length, monthly deposit; reset=true restores the default. The selection is "
+        "point in time (no hindsight). The tab re-runs the backtest after the answer.",
+        _schema(
+            {
+                "reset": {"type": "boolean", "description": "Restore the default strategy"},
+                "mode": {"type": "string", "enum": ["quality_top", "manual"]},
+                "universe": {"type": "string", "enum": ["S&P 100", "S&P 500", "Euro Stoxx 50"]},
+                "top_n": {"type": "integer", "description": "Buy candidates, 1-50 (default 20)"},
+                "min_quality_score": {
+                    "type": "number",
+                    "description": "To buy and to keep a line, 0-100 (default 60)",
+                },
+                "min_roic": {"type": "number", "description": "ROIC in %, e.g. 15"},
+                "min_earnings_growth": {
+                    "type": "number",
+                    "description": "Annualised net income growth in % per year, e.g. 12",
+                },
+                "min_operating_margin": {"type": "number", "description": "%"},
+                "min_net_margin": {"type": "number", "description": "%"},
+                "min_fcf_margin": {"type": "number", "description": "%"},
+                "max_net_debt_ebitda": {"type": "number", "description": "x, e.g. 1.5"},
+                "max_pe_vs_median": {
+                    "type": "number",
+                    "description": "Trailing P/E / its 5-year median, e.g. 1.0",
+                },
+                "max_forward_pe": {"type": "number", "description": "e.g. 25 (today only)"},
+                "max_peg": {"type": "number", "description": "e.g. 2 (today only)"},
+                "clear_filters": {
+                    "type": "boolean",
+                    "description": "Remove all entry and valuation filters",
+                },
+                "rsi_threshold": {"type": "number", "description": "Default 30"},
+                "channel_years": {"type": "number", "description": "1-5, default 3"},
+                "monthly_contribution": {"type": "number", "description": "USD, default 1000"},
+                "max_weight_pct": {
+                    "type": "number",
+                    "description": "Max weight of one stock in the portfolio, %, default 5",
+                },
+            }
+        ),
+        pk.update_stock_picking_strategy,
+    ),
+    ToolSpec(
+        "update_stock_picking_pool",
+        "Use the user's own stock selection in the Stock Picking Quality/Value tab (session "
+        "only; switches the tab to 'My own selection'): 'replace' it with given tickers, 'add' "
+        "or 'remove' tickers, or 'reset' to the default selection. The tab then re-runs its "
+        "backtest.",
+        _schema(
+            {
+                "action": {"type": "string", "enum": list(pk.POOL_ACTIONS)},
+                "tickers": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Yahoo Finance tickers (not needed for 'reset')",
+                },
+            },
+            ["action"],
+        ),
+        pk.update_stock_picking_pool,
+    ),
+    ToolSpec(
+        "screen_quality_stocks",
+        "Find the best quality stocks of a universe matching criteria (ROIC, annual earnings "
+        "growth, Quality Score, margins, net debt / EBITDA), ranked by Quality Score. Universe: "
+        "'S&P 100' (default), 'Euro Stoxx 50' / 'Europe', or a country (e.g. 'France'). Uses "
+        "today's figures. apply_to_pool=true makes the result the Stock Picking tab's manual "
+        "selection (hindsight bias; for a backtest, prefer update_stock_picking_strategy). "
+        "Slow (fetches ~50-100 stocks): call it once.",
+        _schema(
+            {
+                "universe": {"type": "string", "description": "Default 'S&P 100'"},
+                "top_n": {"type": "integer", "description": "Stocks to keep (default 10)"},
+                "apply_to_pool": {"type": "boolean"},
+                "min_roic": {"type": "number", "description": "ROIC in %, e.g. 15"},
+                "min_earnings_growth": {
+                    "type": "number",
+                    "description": "Annualised net income growth in % per year, e.g. 12",
+                },
+                "min_quality_score": {"type": "number", "description": "0-100"},
+                "min_operating_margin": {"type": "number", "description": "%"},
+                "min_net_margin": {"type": "number", "description": "%"},
+                "min_fcf_margin": {"type": "number", "description": "%"},
+                "max_net_debt_ebitda": {"type": "number", "description": "x, e.g. 1.5"},
+            }
+        ),
+        pk.screen_quality_stocks,
+    ),
 )
 
 
@@ -572,7 +681,7 @@ class Toolbox:
             if self.mcp is not None and self.mcp.find(name) is not None:
                 return self.mcp.call(name, args)
             return dumps({"error": f"Unknown tool {name!r}. Available: {self.names}"})
-        except (ToolInputError, McpToolError) as exc:
+        except (ToolInputError, McpToolError, pk.PickingToolError) as exc:
             return dumps({"error": str(exc)})
         except (*TICKER_ERRORS, mq.MacroDataError) as exc:
             logger.warning("Tool %s failed: %r", name, exc)

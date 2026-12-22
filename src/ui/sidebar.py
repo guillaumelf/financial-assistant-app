@@ -43,6 +43,7 @@ from src.agent.tools import AgentContext, Toolbox
 from src.data import universes
 from src.data.universes import Universe, UniverseName
 from src.data.yf_client import TICKER_ERRORS, fetch_info
+from src.ui import tab_picking
 from src.ui.common import (
     STATE_MACRO_SUMMARY,
     STATE_OPPORTUNITY_TABLE,
@@ -236,6 +237,8 @@ def _agent_context() -> AgentContext:
         universe_name=universe.name if universe else "",
         risk_free_rate=float(st.session_state.get(STATE_RISK_FREE_PCT, 4.0)) / 100,
         personal_watchlist=dict(personal),
+        picking_settings=tab_picking.current_settings(),
+        picking_results=st.session_state.get(tab_picking.RESULTS_KEY),
     )
 
 
@@ -548,9 +551,11 @@ def render_agent_panel() -> None:
             reply = _run_turn(runner, history)
         if ctx.watchlist_changed:
             _apply_watchlist_change(ctx.watchlist_override, reply)
+        if ctx.picking_changed:
+            _apply_picking_change(ctx.picking_override, reply)
         messages.append(reply)
-        if ctx.watchlist_changed:
-            st.rerun()  # reload the screeners on the new session watchlist
+        if ctx.watchlist_changed or ctx.picking_changed:
+            st.rerun()  # reload the screeners / re-run the stock picking simulation
 
 
 def _apply_watchlist_change(override: dict[str, str] | None, reply: dict[str, Any]) -> None:
@@ -561,3 +566,13 @@ def _apply_watchlist_change(override: dict[str, str] | None, reply: dict[str, An
         st.session_state[STATE_WATCHLIST_OVERRIDE] = override
         reply["notice"] = f"🔄 Session watchlist updated ({len(override)} tickers)."
     st.session_state[STATE_SWITCH_TO_PERSONAL] = True
+
+
+def _apply_picking_change(override: Any, reply: dict[str, Any]) -> None:
+    tab_picking.request_settings_change(override)
+    notice = (
+        "🔄 Stock picking strategy reset to the default."
+        if override is None
+        else "🔄 Stock picking strategy updated: see the 💎 tab."
+    )
+    reply["notice"] = f"{reply['notice']} {notice}" if reply.get("notice") else notice

@@ -118,7 +118,14 @@ def info_float(info: Mapping[str, Any] | None, key: str) -> float:
 
 # Matched against Yahoo's `industry` only: the `Financial Services` *sector* also contains
 # capital-light businesses (Visa, Mastercard, MSCI, S&P Global) whose ROIC is meaningful.
-FINANCIAL_INDUSTRY_HINTS = ("bank", "insurance", "asset management", "capital markets", "mortgage")
+FINANCIAL_INDUSTRY_HINTS = (
+    "bank",
+    "insurance",
+    "asset management",
+    "capital markets",
+    "mortgage",
+    "multi-sector holdings",  # GICS sub-industry of Berkshire Hathaway
+)
 
 
 def is_financial_company(info: Mapping[str, Any] | None) -> bool:

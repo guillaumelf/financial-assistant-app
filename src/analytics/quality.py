@@ -338,3 +338,23 @@ def fcf_vs_net_income(fd: FundamentalData) -> pd.DataFrame:
 def net_income_annual(fd: FundamentalData) -> pd.Series:
     ni = parsers.get_row(fd.income_annual, parsers.NET_INCOME_KEYS)
     return parsers.chronological(ni) if ni is not None else pd.Series(dtype=float)
+
+
+def earnings_growth_pct(fd: FundamentalData) -> float:
+    """Annualised growth of annual net income between the oldest and the latest fiscal year
+    Yahoo provides (usually 4 years). ``NaN`` when fewer than two years are available or when
+    either end is not positive (a growth rate from a loss is meaningless)."""
+    ni = net_income_annual(fd).dropna()
+    if len(ni) < 2:
+        return np.nan
+    first, last = float(ni.iloc[0]), float(ni.iloc[-1])
+    if first <= 0 or last <= 0:
+        return np.nan
+    years = (
+        (ni.index[-1] - ni.index[0]).days / 365.25
+        if isinstance(ni.index, pd.DatetimeIndex)
+        else len(ni) - 1
+    )
+    if years <= 0:
+        return np.nan
+    return float(((last / first) ** (1 / years) - 1) * 100)
