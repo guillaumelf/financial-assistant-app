@@ -9,7 +9,7 @@
     "NDX2X": {"ticker": "QLD", "label": "Nasdaq-100 x2 (QLD)"},
     "SPX": {"ticker": "SPY", "label": "S&P 500 (SPY)"},
     "GOLD": {"ticker": "GLD", "label": "Gold (GLD)"},
-    "LONG_BONDS": {"ticker": "TLT", "label": "Long Treasuries 20y+ (TLT)"},
+    "LONG_BONDS": {"ticker": "IEF", "label": "US Treasuries 10y (IEF)"},
     "ENERGY": {"ticker": "IXC", "label": "MSCI World Energy (IXC)"},
     "CASH": {"ticker": "BIL", "label": "T-Bills 1-3M (BIL)"}
   },

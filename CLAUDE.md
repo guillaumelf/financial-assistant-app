@@ -152,7 +152,7 @@ Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadra
 
 ### 4. Tab 4 — Enhanced Brown Portfolio (`brown.py` & `tab_brown.py`)
 Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each) made regime-aware with the Gave-Darcet quadrant of Tab 3 (United States proxies, read point-in-time at each month-end).
-- **Assets (USD ETFs, `config/brown_portfolio.json`):** Nasdaq-100 x2 (`QLD`), S&P 500 (`SPY`), Gold (`GLD`), Long Treasuries 20y+ (`TLT`), MSCI World Energy (`IXC`), T-Bills (`BIL`).
+- **Assets (USD ETFs, `config/brown_portfolio.json`):** Nasdaq-100 x2 (`QLD`), S&P 500 (`SPY`), Gold (`GLD`), US Treasuries 7-10y (`IEF`, the 10-year note), MSCI World Energy (`IXC`), T-Bills (`BIL`).
 - **User rules (hard constraints, validated at config load and in tests):**
   - Never gold and long bonds at the same time; never 100% in one asset.
   - Disinflationary boom → priority Nasdaq-100 x2 (+ S&P 500 / long bonds), no cash, no gold.

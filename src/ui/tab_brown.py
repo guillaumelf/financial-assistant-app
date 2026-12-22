@@ -113,22 +113,10 @@ def render() -> None:
 
     _render_scorecard(result)
     st.plotly_chart(brown_plots.plot_equity_drawdown_regimes(result), width="stretch")
-    left, right = st.columns([3, 2])
-    with left:
-        st.plotly_chart(brown_plots.plot_strategy_cloud(result), width="stretch")
-    with right:
-        st.plotly_chart(brown_plots.plot_quadrant_weights(result), width="stretch")
-        counts = b.regime_counts(result.inputs.regimes)
-        st.caption("Months per quadrant: " + " · ".join(f"{q}: {n}" for q, n in counts.items()))
-
-    with st.expander(f"Top 20 strategies (of {len(result.specs)})"):
-        top = result.metrics.head(20).drop(columns=["id"]).set_index("rank")
-        st.dataframe(top, column_config=METRIC_COLUMNS, width="stretch")
-        st.caption(
-            "Labels: priority share per quadrant (D-Boom = disinflationary boom, I-Boom = "
-            "inflationary boom, I-Bust = inflationary bust, D-Bust = deflationary bust); for "
-            "two-asset priorities, the split in brackets (Gold/S&P 500, Energy/T-bills)."
-        )
+    st.plotly_chart(brown_plots.plot_quadrant_weights(result), width="stretch")
+    counts = b.regime_counts(result.inputs.regimes)
+    st.caption("Months per quadrant: " + " · ".join(f"{q}: {n}" for q, n in counts.items()))
+    st.plotly_chart(brown_plots.plot_strategy_cloud(result), width="stretch")
     with st.expander("Assets & method"):
         assets = pd.DataFrame(
             {

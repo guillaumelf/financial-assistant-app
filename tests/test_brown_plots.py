@@ -48,7 +48,8 @@ def test_quadrant_weights_stack_to_100_and_flag_unobserved(result):
     totals = np.sum([np.array(tr.x) for tr in fig.data], axis=0)
     assert np.allclose(totals, 100.0)
     rows = list(fig.data[0].y)
-    assert rows[1] == "Inflationary Boom (not observed: default)"
+    assert rows[1] == "Inflationary Boom*"
+    assert "never observed" in fig.layout.title.text
     assert rows[0] == "Disinflationary Boom"
     colors = {tr.name: tr.marker.color for tr in fig.data}
     assert colors[CFG.labels["GOLD"]] == bp.ASSET_COLORS["GOLD"]

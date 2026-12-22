@@ -206,7 +206,7 @@ def test_run_brown_ranks_by_calmar_and_recommends_for_todays_quadrant():
     )
     reco = res.recommendation().set_index("ticker")["weight_pct"]
     assert reco.sum() == pytest.approx(100.0)
-    assert reco["TLT"] == 0.0 and reco["QLD"] == 0.0  # avoided in an inflationary bust
+    assert reco["IEF"] == 0.0 and reco["QLD"] == 0.0  # avoided in an inflationary bust
     hist = res.allocation_history()
     assert hist.loc[hist.index[0], CFG.labels["NDX2X"]] > 0
     assert hist.iloc[-1][CFG.labels["NDX2X"]] == 0.0

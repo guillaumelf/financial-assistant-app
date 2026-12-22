@@ -163,9 +163,7 @@ def plot_quadrant_weights(result: b.BrownResult) -> go.Figure:
     cfg = result.cfg
     weights = result.winner_spec().weights(cfg) * 100
     unobserved = set(result.unobserved)
-    rows = [
-        f"{q.value} (not observed: default)" if q in unobserved else q.value for q in b.QUADRANTS
-    ]
+    rows = [f"{q.value}*" if q in unobserved else q.value for q in b.QUADRANTS]
     fig = go.Figure()
     for ai, key in enumerate(cfg.asset_keys):
         values = weights[:, ai]
@@ -183,8 +181,17 @@ def plot_quadrant_weights(result: b.BrownResult) -> go.Figure:
             insidetextfont={"color": t.SURFACE},
             hovertemplate=f"{cfg.labels[key]}: %{{x:.1f}}%<extra>%{{y}}</extra>",
         )
-    t.base_layout(fig, "Winning strategy: target weights by quadrant", height=360)
-    fig.update_layout(barmode="stack", hovermode="closest", margin={"l": 250})
+    title = "Winning strategy: target weights by quadrant"
+    if unobserved:
+        title += " (* never observed: default weights)"
+    t.base_layout(fig, title, height=380)
+    # Legend below the bars: above, it wraps into the title on narrow screens.
+    fig.update_layout(
+        barmode="stack",
+        hovermode="closest",
+        margin={"l": 170, "t": 50, "b": 80},
+        legend={"orientation": "h", "yanchor": "top", "y": -0.18, "x": 0.0, "traceorder": "normal"},
+    )
     fig.update_xaxes(range=[0, 100], ticksuffix="%", showgrid=True, gridcolor=t.GRID)
     fig.update_yaxes(autorange="reversed", showgrid=False)
     return fig
