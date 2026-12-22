@@ -6,7 +6,7 @@
   "initial_capital": 10000,
   "cost_rate": 0.005,
   "tax_rate": 0.314,
-  "rebalancing": ["monthly", "quarterly", "yearly", "on_change"],
+  "rebalancing": ["monthly", "quarterly", "yearly", "on_change", "target_move_5", "target_move_10"],
   "classic_brown_rebalancing": "yearly",
   "inflation_series": "CPIAUCSL",
   "priority_shares": [0.4, 0.55, 0.7, 0.85],

@@ -18,6 +18,7 @@ CFG = b.parse_brown_config(RAW)
 FRICTIONLESS = dataclasses.replace(CFG, cost_rate=0.0, tax_rate=0.0)
 Q = list(b.QUADRANTS)
 N_MIX = 27  # 3 gold/equity splits x 3 Nasdaq x2 weights x 3 energy/T-bills splits
+N_RULES = 6  # month, quarter, year, quadrant change, target move > 5 / > 10 pts
 
 
 # ---------------------------------------------------------------------------
@@ -40,8 +41,8 @@ def test_shipped_config_respects_every_rule_for_every_grid_point():
     grid = b.strategy_grid(CFG)
     fixed = [s for s in grid if s.weighting is b.Weighting.FIXED]
     dynamic = [s for s in grid if s.weighting is b.Weighting.DYNAMIC]
-    assert len(fixed) == 4**4 * N_MIX * 4  # shares^quadrants x mixes x rebalancing rules
-    assert len(dynamic) == 2 * 2 * 3 * N_MIX * 4  # min x max x scale x mixes x rules
+    assert len(fixed) == 4**4 * N_MIX * N_RULES  # shares^quadrants x mixes x rebalancing rules
+    assert len(dynamic) == 2 * 2 * 3 * N_MIX * N_RULES  # min x max x scale x mixes x rules
     for spec in grid:
         for w in all_weight_sets(spec):
             assert np.allclose(w.sum(axis=1), 1.0)
@@ -104,9 +105,9 @@ def test_restrict_to_observed_collapses_unvisited_quadrants():
     grid = b.strategy_grid(CFG)
     kept = b.restrict_to_observed(grid, CFG, observed={0, 1, 2})  # deflationary bust unseen
     fixed = [s for s in kept if s.weighting is b.Weighting.FIXED]
-    assert len(fixed) == 4**3 * N_MIX * 4
+    assert len(fixed) == 4**3 * N_MIX * N_RULES
     assert {s.priority[3] for s in fixed} == {b.default_spec_values(CFG)[0][3]}
-    assert len(kept) - len(fixed) == 2 * 2 * 3 * N_MIX * 4  # dynamic: nothing to collapse
+    assert len(kept) - len(fixed) == 2 * 2 * 3 * N_MIX * N_RULES  # dynamic: nothing to collapse
     # Inflationary bust unseen too: its energy/T-bills split collapses to the middle value.
     kept = b.restrict_to_observed(grid, CFG, observed={0, 1})
     assert {s.mix[2] for s in kept} == {0.5}
@@ -172,6 +173,35 @@ def test_rebalance_masks():
     assert list(dates[quarterly].month) == [1, 3, 6, 9, 12]  # the first month buys
     assert list(dates[yearly].month) == [1, 12]
     assert list(np.flatnonzero(change)) == [0, 2, 5, 7, 12]
+    with pytest.raises(ValueError, match="target_move_mask"):
+        b.rebalance_mask(b.Rebalance.TARGET_MOVE_5, dates, q)
+
+
+def test_target_move_mask_trades_once_a_target_has_moved_past_the_threshold():
+    # One asset's target, month by month: small moves accumulate since the last trade.
+    gold = [0.40, 0.43, 0.46, 0.47, 0.29, 0.33, 0.33]
+    targets = np.array([[[g, 1 - g] for g in gold]])  # (1, T, 2)
+    five = b.target_move_mask(targets, 0.05)
+    ten = b.target_move_mask(targets, 0.10)
+    # 5 pts: 0.46 is 6 pts from 0.40 -> trade; 0.29 is 17 pts from 0.46 -> trade; 0.33 is 4.
+    assert list(np.flatnonzero(five[0])) == [0, 2, 4]
+    assert list(np.flatnonzero(ten[0])) == [0, 4]  # 0.47 is only 7 pts from 0.40
+    exactly = np.array([[[0.40, 0.60], [0.45, 0.55]]])
+    assert list(b.target_move_mask(exactly, 0.05)[0]) == [True, False]  # "more than" 5 pts
+    assert b.Rebalance.TARGET_MOVE_10.threshold == 0.10
+    assert b.Rebalance.MONTHLY.threshold is None
+
+
+def test_simulate_accepts_per_strategy_trading_dates():
+    targets = np.array([[[0.5, 0.5]] * 3, [[0.5, 0.5]] * 3])  # (2, 3, 2)
+    returns = np.array([[0.10, 0.0], [0.0, 0.0]])
+    mask = np.array([[True, False, False], [True, True, False]])
+    out = b.simulate(targets, mask, returns, 0.01, 0.0)
+    together = b.simulate(targets[:1], mask[0], returns, 0.01, 0.0)
+    assert out.paths[0] == pytest.approx(together.paths[0])  # same as a shared mask
+    # The second strategy pays the cost of trading back to 50/50 after the first month.
+    drifted = 0.99 * 1.05
+    assert out.costs[1] == pytest.approx(0.01 + 0.01 * 2 * (0.99 * 0.55 - drifted / 2))
 
 
 # ---------------------------------------------------------------------------
@@ -328,8 +358,8 @@ def market() -> b.BrownInputs:
 def test_run_brown_ranks_by_calmar_and_recommends_for_todays_quadrant(market):
     res = b.run_brown(CFG, market)
     assert res.unobserved == [Quadrant.INFLATIONARY_BOOM, Quadrant.DEFLATIONARY_BUST]
-    fixed = 4 * 4 * 3 * 4  # D-Boom share x I-Bust share x I-Bust mix x rebalancing rules
-    dynamic = 2 * 2 * 3 * 3 * 4  # min x max x scale x I-Bust mix x rebalancing rules
+    fixed = 4 * 4 * 3 * N_RULES  # D-Boom share x I-Bust share x I-Bust mix x rebalancing rules
+    dynamic = 2 * 2 * 3 * 3 * N_RULES  # min x max x scale x I-Bust mix x rebalancing rules
     assert len(res.specs) == fixed + dynamic
     top = res.metrics.iloc[0]
     assert top["id"] == res.winner and top["rank"] == 1
@@ -343,7 +373,7 @@ def test_run_brown_ranks_by_calmar_and_recommends_for_todays_quadrant(market):
     assert hist.iloc[0][CFG.labels["NDX2X"]] > 0
     assert hist.iloc[-1][CFG.labels["NDX2X"]] == 0.0
     best = res.best_by_rule()
-    assert len(best) == 8 and best["rank"].iloc[0] == 1
+    assert len(best) == 2 * N_RULES and best["rank"].iloc[0] == 1
     assert b.regime_counts(res.inputs.regimes).to_dict() == {
         "Disinflationary Boom": 15,
         "Inflationary Boom": 0,

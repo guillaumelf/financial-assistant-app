@@ -53,6 +53,11 @@ def _next_trade(rule: b.Rebalance, today: pd.Timestamp) -> str:
         return f"at the {quarter_end:%B %Y} month-end close (every 3 months)"
     if rule is b.Rebalance.YEARLY:
         return f"at the December {today.year} close (once a year)"
+    if rule.threshold is not None:
+        return (
+            f"only when a month-end target weight has moved more than {rule.threshold:.0%} "
+            "of the portfolio since the last trade"
+        )
     return "only when the month-end quadrant changes"
 
 
@@ -236,7 +241,8 @@ def render() -> None:
         st.caption(
             f"Regime proxies: {proxies}. The quadrant read at a month-end close sets the "
             "targets; trades only happen on the strategy's rebalancing dates (calendar "
-            "quarter-ends, December, or a quadrant change). A held asset never weighs less than "
+            "quarter-ends, December, a quadrant change, or a target weight that has moved "
+            "more than 5 / 10 points since the last trade). A held asset never weighs less than "
             f"{result.cfg.min_weight:.0%}: smaller lines are dropped and their weight is spread "
             "over the other assets pro rata. Taxes: average cost basis (PMP), "
             "realised losses carried forward without expiry; ETFs treated as accumulating "

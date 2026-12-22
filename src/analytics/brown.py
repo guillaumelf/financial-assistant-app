@@ -87,6 +87,8 @@ class Rebalance(StrEnum):
     QUARTERLY = "quarterly"
     YEARLY = "yearly"
     ON_CHANGE = "on_change"
+    TARGET_MOVE_5 = "target_move_5"
+    TARGET_MOVE_10 = "target_move_10"
 
     @property
     def label(self) -> str:
@@ -95,7 +97,15 @@ class Rebalance(StrEnum):
             "quarterly": "Every 3 months",
             "yearly": "Once a year",
             "on_change": "On quadrant change",
+            "target_move_5": "When a target moves > 5 pts",
+            "target_move_10": "When a target moves > 10 pts",
         }[self.value]
+
+    @property
+    def threshold(self) -> float | None:
+        """Target-move rules: trade once a target weight has moved more than this (portfolio
+        share) since the last trade; ``None`` for calendar / quadrant rules."""
+        return {"target_move_5": 0.05, "target_move_10": 0.10}.get(self.value)
 
 
 class Objective(StrEnum):
@@ -507,12 +517,38 @@ def rebalance_mask(rule: Rebalance, dates: pd.DatetimeIndex, q_idx: np.ndarray) 
         mask = months % 3 == 0
     elif rule is Rebalance.YEARLY:
         mask = months == 12
-    else:
+    elif rule is Rebalance.ON_CHANGE:
         mask = np.r_[True, q_idx[1:] != q_idx[:-1]]
+    else:
+        raise ValueError(f"{rule.value} depends on the targets: use target_move_mask")
     mask = mask.copy()
     if len(mask):
         mask[0] = True
     return mask
+
+
+def target_move_mask(targets: np.ndarray, threshold: float) -> np.ndarray:
+    """``(S, T)`` True where a strategy trades: the first month, then whenever one asset's
+    target weight is more than ``threshold`` away from the targets of the last trade (small
+    moves accumulate until they cross it)."""
+    n_strat, n_months, _ = targets.shape
+    mask = np.zeros((n_strat, n_months), dtype=bool)
+    if not n_months:
+        return mask
+    mask[:, 0] = True
+    last = targets[:, 0, :]
+    for t in range(1, n_months):
+        moved = np.abs(targets[:, t, :] - last).max(axis=1) > threshold + 1e-9
+        mask[:, t] = moved
+        last = np.where(moved[:, None], targets[:, t, :], last)
+    return mask
+
+
+def trade_mask(rule: Rebalance, dates: pd.DatetimeIndex, q_idx: np.ndarray, targets: np.ndarray):
+    """``(S, T)`` trading dates of strategies sharing ``rule`` (targets ``(S, T, A)``)."""
+    if rule.threshold is not None:
+        return target_move_mask(targets, rule.threshold)
+    return np.broadcast_to(rebalance_mask(rule, dates, q_idx), targets.shape[:2])
 
 
 # ---------------------------------------------------------------------------
@@ -647,9 +683,10 @@ def simulate(
     """Vectorised monthly backtest of many strategies on a French taxable account.
 
     ``targets``: ``(S, T, A)`` target weights read at each month-end.
-    ``rebalance``: ``(T,)`` month-ends where the portfolio is traded back to its targets
-    (the first one buys from cash). ``returns``: ``(T - 1, A)`` asset returns over each
-    month (accumulating ETFs: no distribution, hence no tax until a sale).
+    ``rebalance``: ``(T,)`` or per strategy ``(S, T)`` month-ends where the portfolio is
+    traded back to its targets (the first one buys from cash).
+    ``returns``: ``(T - 1, A)`` asset returns over each month (accumulating ETFs: no
+    distribution, hence no tax until a sale).
 
     * Trades pay ``cost_rate`` of the traded amount.
     * Sales realise gains against an average cost basis (French PMP); the flat tax applies
@@ -664,23 +701,28 @@ def simulate(
     costs = np.zeros(n_strat)
     taxes = np.zeros(n_strat)
     values = np.ones((n_strat, n_months))
+    rebalance = np.asarray(rebalance, dtype=bool)
+    if rebalance.ndim == 1:
+        rebalance = np.broadcast_to(rebalance, (n_strat, n_months))
     for t in range(n_months - 1):
-        if rebalance[t]:
+        trading = rebalance[:, t]
+        if trading.any():
             value = hold.sum(axis=1) if t else np.ones(n_strat)
             w = targets[:, t, :]
             trade = w * value[:, None] - hold
-            cost = cost_rate * np.abs(trade).sum(axis=1)
+            cost = np.where(trading, cost_rate * np.abs(trade).sum(axis=1), 0.0)
             sold = np.clip(-trade, 0.0, None)
             with np.errstate(divide="ignore", invalid="ignore"):
                 frac = np.where(hold > 0, sold / hold, 0.0)
             gains = (sold - basis * frac).sum(axis=1) - losses
-            tax = tax_rate * np.clip(gains, 0.0, None)
-            losses = np.clip(-gains, 0.0, None)
+            tax = np.where(trading, tax_rate * np.clip(gains, 0.0, None), 0.0)
+            losses = np.where(trading, np.clip(-gains, 0.0, None), losses)
             new_hold = w * (value - cost - tax)[:, None]  # costs and tax paid from the sales
             with np.errstate(divide="ignore", invalid="ignore"):
                 kept = np.where(hold > 0, np.minimum(new_hold, hold) / hold, 0.0)
-            basis = basis * kept + np.clip(new_hold - hold, 0.0, None)
-            hold = new_hold
+            new_basis = basis * kept + np.clip(new_hold - hold, 0.0, None)
+            basis = np.where(trading[:, None], new_basis, basis)
+            hold = np.where(trading[:, None], new_hold, hold)
             costs += cost
             taxes += tax
         hold = hold * (1.0 + returns[t])
@@ -840,7 +882,7 @@ def run_brown(
         targets = np.stack([specs[i].targets(cfg, q_idx, x, y) for i in members])
         out = simulate(
             targets,
-            rebalance_mask(rule, dates, q_idx),
+            trade_mask(rule, dates, q_idx, targets),
             returns,
             cfg.cost_rate,
             cfg.tax_rate,
