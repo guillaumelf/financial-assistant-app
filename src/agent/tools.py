@@ -585,6 +585,10 @@ NATIVE_TOOLS: tuple[ToolSpec, ...] = (
                 "rsi_threshold": {"type": "number", "description": "Default 30"},
                 "channel_years": {"type": "number", "description": "1-5, default 3"},
                 "monthly_contribution": {"type": "number", "description": "USD, default 1000"},
+                "max_weight_pct": {
+                    "type": "number",
+                    "description": "Max weight of one stock in the portfolio, %, default 30",
+                },
             }
         ),
         pk.update_stock_picking_strategy,

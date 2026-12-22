@@ -14,10 +14,12 @@ Every month the investor receives ``monthly_contribution`` USD.
   - turning up: its RSI crosses back above ``rsi_threshold`` that day (it was at or below
     it the day before) — no "falling knife" is bought while the RSI is still oversold.
 
-  The signal is read at a close and executed at the next trading day's close. All the
-  available cash is spent, spread over the stocks signalling that day so as to bring the
-  portfolio as close as possible to equal weights (the most underweight first — with no
-  cap: a single signalling stock takes everything).
+  The signal is read at a close and executed at the next trading day's close. The
+  available cash is spread over the stocks signalling that day so as to bring the
+  portfolio as close as possible to equal weights (the most underweight first), without
+  taking a line above ``max_position_weight`` of the portfolio value (default 30%): the
+  cash that cannot be placed waits for the next signal. A line grown above the cap by its
+  own rise is kept (no forced sale), just not reinforced.
 
   Which stocks may be bought, and when a line is sold, is decided by the caller: by default
   the point-in-time top 20 S&P 100 stocks by Quality Score (>= 60), a line being sold in
@@ -143,6 +145,7 @@ class PickingConfig:
     min_score_coverage: float = 0.8
     share_class_preference: tuple[str, ...] = ()
     cik_predecessors: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    max_position_weight: float = 1.0  # a buy never takes a line above this share
 
     def schedule(self, currency: str) -> FeeSchedule:
         return self.fees.get(currency) or self.fees["EUR"]
@@ -175,6 +178,7 @@ def parse_config(raw: Mapping) -> PickingConfig:
         rsi_window=int(raw["rsi_window"]),
         rsi_threshold=float(raw["rsi_threshold"]),
         min_order_usd=float(raw.get("min_order_usd", 0.0)),
+        max_position_weight=float(raw.get("max_position_weight", 1.0)),
         default_years=int(raw.get("default_years", 10)),
         strategies=tuple(
             ActiveStrategy(str(s["key"]), str(s["label"]), float(s["std"]))
@@ -209,6 +213,8 @@ def validate_config(cfg: PickingConfig) -> None:
         raise StockPickingConfigError("channel_days >= 20 and rsi_window >= 2 are required")
     if not cfg.strategies or any(s.std <= 0 for s in cfg.strategies):
         raise StockPickingConfigError("strategies need a positive 'std'")
+    if not 0.05 <= cfg.max_position_weight <= 1:
+        raise StockPickingConfigError("max_position_weight must be between 0.05 and 1")
     if "USD" not in cfg.fees or "EUR" not in cfg.fees:
         raise StockPickingConfigError("fees need 'USD' and 'EUR' schedules")
     for cur, sched in cfg.fees.items():
@@ -327,12 +333,7 @@ def signals_on_calendar(
 # ---------------------------------------------------------------------------
 
 
-def water_fill(values: np.ndarray, cash: float) -> np.ndarray:
-    """Split ``cash`` so the smallest positions are topped up first towards a common level
-    (equal weights among the receivers when the cash allows it)."""
-    values = np.asarray(values, dtype=float)
-    if cash <= 0 or len(values) == 0:
-        return np.zeros_like(values)
+def _fill(values: np.ndarray, cash: float) -> np.ndarray:
     order = np.sort(values)
     level = order[0] + cash
     for i in range(1, len(order) + 1):
@@ -340,6 +341,34 @@ def water_fill(values: np.ndarray, cash: float) -> np.ndarray:
         if i == len(order) or level <= order[i]:
             break
     return np.clip(level - values, 0.0, None)
+
+
+def water_fill(values: np.ndarray, cash: float, caps: np.ndarray | None = None) -> np.ndarray:
+    """Split ``cash`` so the smallest positions are topped up first towards a common level
+    (equal weights among the receivers when the cash allows it). With ``caps`` (the most
+    each position may receive), a capped position stops there and the rest of the cash
+    goes on filling the others; what nobody can take is left unspent."""
+    values = np.asarray(values, dtype=float)
+    out = np.zeros_like(values)
+    if cash <= 0 or len(values) == 0:
+        return out
+    if caps is None:
+        return _fill(values, cash)
+    room = np.clip(np.asarray(caps, dtype=float), 0.0, None)
+    open_ = room > 1e-9
+    left = float(cash)
+    while left > 1e-9 and open_.any():
+        idx = np.flatnonzero(open_)
+        give = _fill(values[idx] + out[idx], left)
+        over = give >= room[idx] - out[idx] - 1e-9
+        if not over.any():
+            out[idx] += give
+            break
+        hit = idx[over]  # capped lines take their room and leave the fill
+        left -= float((room[hit] - out[hit]).sum())
+        out[hit] = room[hit]
+        open_[hit] = False
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -682,11 +711,21 @@ def simulate(
                 if live.any() and book.cash >= cfg.min_order_usd:
                     idx = np.flatnonzero(live)
                     current = book.shares[idx] * prices[t, idx]
-                    alloc = water_fill(current, book.cash)
+                    # No line above max_position_weight of the portfolio after the buys.
+                    held = book.shares * np.nan_to_num(prices[t])
+                    total = float(held.sum()) + book.cash
+                    caps = np.clip(cfg.max_position_weight * total - current, 0.0, None)
+                    alloc = water_fill(current, book.cash, caps)
                     keep = alloc >= cfg.min_order_usd
-                    if keep.any():
+                    if keep.any() and (~keep).any():  # small slices go to the others
                         alloc = np.where(keep, alloc, 0.0)
-                        alloc *= book.cash / alloc.sum()  # small slices go to the others
+                        extra = water_fill(
+                            current + alloc,
+                            book.cash - alloc.sum(),
+                            np.where(keep, caps - alloc, 0.0),
+                        )
+                        alloc += extra
+                    if keep.any():
                         for i, amount in zip(idx, alloc, strict=True):
                             if amount <= 0:
                                 continue

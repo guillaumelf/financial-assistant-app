@@ -148,6 +148,22 @@ def test_water_fill(values, cash, expected):
     assert out.sum() == pytest.approx(cash)
 
 
+@pytest.mark.parametrize(
+    ("values", "cash", "caps", "expected"),
+    [
+        ([500], 80, [30], [30]),  # capped: the rest of the cash waits
+        ([0, 0], 100, [20, 100], [20, 80]),  # the capped line stops, the other one fills
+        ([0, 0, 0], 90, [10, 10, 100], [10, 10, 70]),
+        ([0, 0], 100, [0, 0], [0, 0]),  # nobody can take anything
+        ([0, 0], 60, [100, 100], [30, 30]),  # caps not reached: plain equal weights
+    ],
+)
+def test_water_fill_with_caps(values, cash, caps, expected):
+    out = sp.water_fill(np.array(values, float), cash, np.array(caps, float))
+    assert out == pytest.approx(expected)
+    assert (out <= np.array(caps) + 1e-9).all() and out.sum() <= cash + 1e-9
+
+
 def test_to_calendar_moves_foreign_dates_to_the_next_trading_day():
     cal = pd.DatetimeIndex(["2024-01-02", "2024-01-04", "2024-01-05"])
     events = pd.Series(
@@ -183,7 +199,7 @@ def synthetic_market(close: pd.Series, dividend_day: int | None = None) -> sp.Pi
 
 @pytest.fixture
 def result():
-    cfg = dataclasses.replace(CFG, channel_days=200)
+    cfg = dataclasses.replace(CFG, channel_days=200, max_position_weight=1.0)
     close = dip_then_rebound()
     market = synthetic_market(close, dividend_day=295)
     return sp.simulate(market, cfg, close.index[0], close.index[-1])
@@ -216,6 +232,17 @@ def test_active_waits_in_cash_then_spends_everything_on_the_signal(result):
     # Cash interest and the dividend are taxed at the flat tax as they are paid.
     assert lower1.taxes > 0
     assert (lower1.holdings >= 0).all()  # never sells
+
+
+def test_a_buy_never_takes_a_line_above_the_max_weight():
+    cfg = dataclasses.replace(CFG, channel_days=200, max_position_weight=0.3)
+    close = dip_then_rebound()
+    res = sp.simulate(synthetic_market(close), cfg, close.index[0], close.index[-1])
+    lower1 = res.strategies["lower_1std"]
+    first = lower1.trades.iloc[0]
+    bought, cash_after = first["amount_usd"], lower1.cash.loc[first["date"]]
+    assert bought / (bought + cash_after) == pytest.approx(0.3, rel=0.01)  # capped at 30%
+    assert cash_after > 0  # the rest waits for the next signal
 
 
 def test_minus_2_std_is_pickier(result):

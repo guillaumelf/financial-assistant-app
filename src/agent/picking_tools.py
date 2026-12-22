@@ -334,6 +334,8 @@ def get_stock_picking_strategy(ctx: Any) -> dict[str, Any]:
             "rsi_threshold": "RSI turn-up level, 5-50 (default 30)",
             "channel_years": "regression channel length, 1-5 years (default 3)",
             "monthly_contribution": "USD per month (default 1000)",
+            "max_weight_pct": "max weight of one stock in the portfolio at purchase, 5-100% "
+            "(default 30)",
             "manual_pool": "any Yahoo tickers (update_stock_picking_pool)",
         },
         "filter_examples": FILTER_EXAMPLES,
@@ -354,6 +356,7 @@ def update_stock_picking_strategy(
     rsi_threshold: Any = None,
     channel_years: Any = None,
     monthly_contribution: Any = None,
+    max_weight_pct: Any = None,
     clear_filters: bool = False,
     **filters: Any,
 ) -> dict[str, Any]:
@@ -383,6 +386,7 @@ def update_stock_picking_strategy(
         ("rsi_threshold", rsi_threshold, float),
         ("channel_years", channel_years, float),
         ("monthly_contribution", monthly_contribution, float),
+        ("max_weight_pct", max_weight_pct, float),
     ):
         if (value := _num(raw)) is not None:
             changes[name] = cast(value)

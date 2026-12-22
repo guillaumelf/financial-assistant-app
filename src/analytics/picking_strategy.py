@@ -75,6 +75,7 @@ class StrategySettings:
     rsi_threshold: float = 30.0
     channel_years: float = 3.0
     monthly_contribution: float = 1000.0
+    max_weight_pct: float = 30.0  # no buy takes a line above this % of the portfolio
     manual_pool: tuple[tuple[str, str], ...] = ()
 
     @classmethod
@@ -90,6 +91,7 @@ class StrategySettings:
             rsi_threshold=cfg.rsi_threshold,
             channel_years=round(cfg.channel_days / TRADING_DAYS_PER_YEAR, 2),
             monthly_contribution=cfg.monthly_contribution,
+            max_weight_pct=round(cfg.max_position_weight * 100, 1),
             manual_pool=tuple(cfg.default_pool.items()),
         ).validated()
 
@@ -107,6 +109,8 @@ class StrategySettings:
             raise StrategySettingsError("rsi_threshold must be between 5 and 50")
         if not 1 <= self.channel_years <= 10:
             raise StrategySettingsError("channel_years must be between 1 and 10")
+        if not 5 <= self.max_weight_pct <= 100:
+            raise StrategySettingsError("max_weight_pct must be between 5 and 100")
         if not 0 < self.monthly_contribution <= 1_000_000:
             raise StrategySettingsError("monthly_contribution must be positive")
         for key in VALUATION_KEYS:
@@ -135,6 +139,7 @@ class StrategySettings:
             rsi_threshold=self.rsi_threshold,
             channel_days=round(self.channel_years * TRADING_DAYS_PER_YEAR),
             monthly_contribution=self.monthly_contribution,
+            max_position_weight=self.max_weight_pct / 100,
         )
 
     def describe(self) -> dict[str, Any]:
@@ -151,6 +156,7 @@ class StrategySettings:
             rsi_threshold=self.rsi_threshold,
             channel_years=self.channel_years,
             monthly_contribution=self.monthly_contribution,
+            max_weight_pct=self.max_weight_pct,
         )
         return out
 
@@ -171,7 +177,8 @@ class StrategySettings:
         extra = f", {', '.join(filters)}" if filters else ""
         return (
             f"{head}{extra}; sell below {r.min_quality_score:g}; RSI {self.rsi_threshold:g}; "
-            f"{self.channel_years:g}-year channel; ${self.monthly_contribution:,.0f}/month"
+            f"{self.channel_years:g}-year channel; max {self.max_weight_pct:g}% per stock; "
+            f"${self.monthly_contribution:,.0f}/month"
         )
 
 

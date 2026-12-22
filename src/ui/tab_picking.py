@@ -38,6 +38,7 @@ K = {  # widget keys
     "rsi_threshold": "picking_rsi",
     "channel_years": "picking_channel_years",
     "monthly_contribution": "picking_contribution",
+    "max_weight_pct": "picking_max_weight",
 }
 FILTER_LABELS = {
     "min_roic": ("Min ROIC (%)", "e.g. 15"),
@@ -92,6 +93,7 @@ def _write_widgets(settings: ps.StrategySettings) -> None:
     state[K["rsi_threshold"]] = int(settings.rsi_threshold)
     state[K["channel_years"]] = float(settings.channel_years)
     state[K["monthly_contribution"]] = int(settings.monthly_contribution)
+    state[K["max_weight_pct"]] = int(settings.max_weight_pct)
     for name in ps.FILTER_KEYS:
         state[_filter_key(name)] = getattr(settings.rule, name)
     state.setdefault(NAMES_KEY, {}).update(settings.pool)
@@ -134,6 +136,7 @@ def current_settings() -> ps.StrategySettings:
             monthly_contribution=float(
                 state.get(K["monthly_contribution"], default.monthly_contribution)
             ),
+            max_weight_pct=float(state.get(K["max_weight_pct"], default.max_weight_pct)),
             manual_pool=pool,
         ).validated()
     except ps.StrategySettingsError:
@@ -331,7 +334,7 @@ def _strategy_controls(cfg: sp.PickingConfig) -> None:
                 placeholder=hint,
                 help=help_,
             )
-    d1, d2, d3, d4 = st.columns(4)
+    d1, d2, d3, d4, d5 = st.columns(5)
     d1.number_input(
         "RSI turn-up level",
         5,
@@ -347,7 +350,17 @@ def _strategy_controls(cfg: sp.PickingConfig) -> None:
         key=K["channel_years"],
     )
     d3.number_input("Monthly deposit ($)", 100, 100_000, step=100, key=K["monthly_contribution"])
-    d4.slider(
+    d4.number_input(
+        "Max weight per stock (%)",
+        5,
+        100,
+        step=5,
+        key=K["max_weight_pct"],
+        help="A buy never takes a line above this share of the portfolio; the cash that "
+        "cannot be placed waits for the next signal (earning T-bills). A line that grows "
+        "above it by its own rise is kept, not reinforced.",
+    )
+    d5.slider(
         "French flat tax (PFU)",
         0.0,
         40.0,
