@@ -15,6 +15,36 @@ from src.ui.common import render_skipped
 
 POOL_KEY = "picking_pool"  # selected tickers (the agent may override it, phase 3)
 NAMES_KEY = "picking_pool_names"  # display names of tickers added outside the default pool
+# Pool change requested by the agent: applied before the selector widget is rebuilt (a
+# widget's key cannot be written once the widget exists in the current run).
+PENDING_KEY = "picking_pool_pending"
+RESET = "__reset__"
+
+
+def current_pool() -> dict[str, str]:
+    """The pool currently selected in the tab (default pool before the tab is opened)."""
+    cfg = sp.load_config()
+    names: dict[str, str] = st.session_state.get(NAMES_KEY, {})
+    tickers = st.session_state.get(POOL_KEY) or list(cfg.default_pool)
+    return {t: names.get(t) or cfg.default_pool.get(t, t) for t in tickers}
+
+
+def request_pool_change(override: dict[str, str] | None) -> None:
+    """Ask the tab to switch to ``override`` (``None`` = default pool) on the next run."""
+    st.session_state[PENDING_KEY] = RESET if override is None else dict(override)
+
+
+def _apply_pending(cfg: sp.PickingConfig) -> None:
+    pending = st.session_state.pop(PENDING_KEY, None)
+    if pending is None:
+        return
+    if pending == RESET:
+        st.session_state[POOL_KEY] = list(cfg.default_pool)
+        return
+    st.session_state.setdefault(NAMES_KEY, {}).update(pending)
+    st.session_state[POOL_KEY] = list(pending)
+
+
 FIRST_MONTH = pd.Period("2000-01", freq="M")
 
 METRIC_COLUMNS = {
@@ -82,6 +112,7 @@ def _status(pool: tuple[tuple[str, str], ...]) -> pd.DataFrame:
 
 def _pool_selector(cfg: sp.PickingConfig) -> dict[str, str]:
     """Multiselect of the quality pool (type a Yahoo ticker to add one)."""
+    _apply_pending(cfg)
     names: dict[str, str] = st.session_state.setdefault(NAMES_KEY, {})
     if POOL_KEY not in st.session_state:
         st.session_state[POOL_KEY] = list(cfg.default_pool)

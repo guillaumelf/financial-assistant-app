@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from src.agent import picking_tools as pk
 from src.agent.mcp_client import McpToolbox, McpToolError
 from src.analytics import macro_quadrants as mq
 from src.analytics import opportunity as op
@@ -73,6 +74,10 @@ class AgentContext:
     # Written by ``update_session_watchlist``; applied by the UI after the agent turn.
     watchlist_changed: bool = False
     watchlist_override: dict[str, str] | None = None
+    # Stock Picking Quality/Value pool (session); written by the picking tools.
+    picking_pool: dict[str, str] = field(default_factory=dict)
+    picking_pool_changed: bool = False
+    picking_pool_override: dict[str, str] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -530,6 +535,50 @@ NATIVE_TOOLS: tuple[ToolSpec, ...] = (
         ),
         update_session_watchlist,
     ),
+    ToolSpec(
+        "update_stock_picking_pool",
+        "Change the quality pool of the Stock Picking Quality/Value tab (session only): "
+        "'replace' it with given tickers, 'add' or 'remove' tickers, or 'reset' to the default "
+        "pool. The tab then re-runs its DCA backtest.",
+        _schema(
+            {
+                "action": {"type": "string", "enum": list(pk.POOL_ACTIONS)},
+                "tickers": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Yahoo Finance tickers (not needed for 'reset')",
+                },
+            },
+            ["action"],
+        ),
+        pk.update_stock_picking_pool,
+    ),
+    ToolSpec(
+        "screen_quality_stocks",
+        "Find the best quality stocks of a universe matching criteria (ROIC, annual earnings "
+        "growth, Quality Score, margins, net debt / EBITDA), ranked by Quality Score. Universe: "
+        "'S&P 100' (default), 'Euro Stoxx 50' / 'Europe', or a country (e.g. 'France'). Set "
+        "apply_to_pool=true to make the result the Stock Picking tab's pool. Slow (fetches "
+        "~50-100 stocks): call it once.",
+        _schema(
+            {
+                "universe": {"type": "string", "description": "Default 'S&P 100'"},
+                "top_n": {"type": "integer", "description": "Stocks to keep (default 10)"},
+                "apply_to_pool": {"type": "boolean"},
+                "min_roic": {"type": "number", "description": "ROIC in %, e.g. 15"},
+                "min_earnings_growth": {
+                    "type": "number",
+                    "description": "Annualised net income growth in % per year, e.g. 12",
+                },
+                "min_quality_score": {"type": "number", "description": "0-100"},
+                "min_operating_margin": {"type": "number", "description": "%"},
+                "min_net_margin": {"type": "number", "description": "%"},
+                "min_fcf_margin": {"type": "number", "description": "%"},
+                "max_net_debt_ebitda": {"type": "number", "description": "x, e.g. 1.5"},
+            }
+        ),
+        pk.screen_quality_stocks,
+    ),
 )
 
 
@@ -572,7 +621,7 @@ class Toolbox:
             if self.mcp is not None and self.mcp.find(name) is not None:
                 return self.mcp.call(name, args)
             return dumps({"error": f"Unknown tool {name!r}. Available: {self.names}"})
-        except (ToolInputError, McpToolError) as exc:
+        except (ToolInputError, McpToolError, pk.PickingToolError) as exc:
             return dumps({"error": str(exc)})
         except (*TICKER_ERRORS, mq.MacroDataError) as exc:
             logger.warning("Tool %s failed: %r", name, exc)
