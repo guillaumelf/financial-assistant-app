@@ -6,10 +6,11 @@ All market and fundamental data are sourced exclusively from **Yahoo Finance (`y
 
 The project environment, dependencies, and command execution are managed strictly with **`uv`** (`pyproject.toml` + `uv.lock`). Do not use raw `pip`, `venv`, or `requirements.txt`.
 
-The application consists of three core analytical views and an interactive, tool-calling **Ollama AI Agent** in the sidebar:
+The application consists of four core analytical views and an interactive, tool-calling **Ollama AI Agent** in the sidebar:
 1. **Quality Stock Screener** (Fundamental scoring, interactive filtering, and fundamental health charts).
 2. **Valuation & Market Timing Screener** (Opportunity Score table and multi-period Linear Regression Channel plots).
 3. **Macro Economic Quadrants** (Charles Gave & Didier Darcet 4-quadrant framework using Yahoo Finance market ratios across selectable regions).
+4. **Enhanced Brown Portfolio** (quadrant-driven ETF allocation: a grid of weightings simulated since ~2013, compared with the S&P 500; the best Calmar ratio gives today's recommended allocation).
 4. **Sidebar AI Agent** (OpenRouter cloud models by default with automatic fallback to local Ollama, dynamic model selection, tool calling to query live ticker/macro data, web research through an MCP web-search server, and context-aware interpretation of current screeners).
 
 ---
@@ -40,6 +41,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
 ├── config/
 │   ├── watchlists.json             # Custom watchlist (ported from finance.ipynb) + fallback index lists
 │   ├── macro_proxies.json          # Yahoo Finance tickers per region for Gave-Darcet quadrants
+│   ├── brown_portfolio.json        # Enhanced Brown Portfolio: ETFs, quadrant templates, weight grid
 │   ├── mcp_servers.json            # MCP servers exposed to the agent (DuckDuckGo web search by default)
 │   └── llm_providers.json          # Default provider, OpenRouter default/fallback models, limits
 ├── src/
@@ -50,11 +52,13 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   ├── analytics/
 │   │   ├── quality.py              # Quality Score logic + fundamental metrics + user filter engine
 │   │   ├── opportunity.py          # Opportunity Score table logic + linear regression channel math
-│   │   └── macro_quadrants.py      # Gave-Darcet 4-quadrant market-ratio calculations & regime detection
+│   │   ├── macro_quadrants.py      # Gave-Darcet 4-quadrant market-ratio calculations & regime detection
+│   │   └── brown.py                # Enhanced Brown Portfolio: strategy grid, monthly backtest, ranking
 │   ├── charts/
 │   │   ├── quality_plots.py        # FCF vs Net Income, Historical ROIC, Price vs Net Income
 │   │   ├── timing_plots.py         # Multi-period (10y, 3y, 1y, 6mo) 2x2 Regression Channels + MA200
-│   │   └── quadrant_plots.py       # 2D Gave-Darcet Quadrant scatter/trajectory + ratio trend charts
+│   │   ├── quadrant_plots.py       # 2D Gave-Darcet Quadrant scatter/trajectory + ratio trend charts
+│   │   └── brown_plots.py          # Equity/drawdown/regime strip, strategy cloud, quadrant weights
 │   ├── agent/
 │   │   ├── ollama_client.py        # Model discovery (/api/tags), tool-calling loop, streaming, fallback
 │   │   ├── openrouter_client.py    # OpenRouter client exposed through the Ollama chat interface, error kinds
@@ -67,11 +71,13 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │       ├── tab_quality.py          # Tab 1: Quality Screener + interactive filters + drill-down charts
 │       ├── tab_opportunity.py      # Tab 2: Opportunity Screener + Multi-period Regression Channel plot
 │       ├── tab_quadrants.py        # Tab 3: Multi-region Gave-Darcet Macro Quadrants
+│       ├── tab_brown.py            # Tab 4: Enhanced Brown Portfolio simulation & recommendation
 │       └── sidebar.py              # Universe selector + interactive Ollama Agent chat
 └── tests/
     ├── test_quality.py
     ├── test_opportunity.py
     ├── test_macro_quadrants.py
+    ├── test_brown*.py               # Brown engine & charts (synthetic markets)
     └── test_agent_*.py             # Agent tools, Ollama loop & MCP client (offline fakes)
 ```
 
@@ -144,7 +150,21 @@ Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadra
   - A **2D Quadrant Phase Chart** plotting the last 12–36 months trail (monthly points) with the current month highlighted, clearly showing regime transitions.
   - Time-series subplots of the two underlying ratios vs. their moving averages, plus a concise summary card stating the **Current Regime** and favored asset classes.
 
-### 4. Sidebar — Interactive AI Agent with Tool Calling (`sidebar.py`, `ollama_client.py`, `openrouter_client.py`, `tools.py`)
+### 4. Tab 4 — Enhanced Brown Portfolio (`brown.py` & `tab_brown.py`)
+Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each) made regime-aware with the Gave-Darcet quadrant of Tab 3 (United States proxies, read point-in-time at each month-end).
+- **Assets (USD ETFs, `config/brown_portfolio.json`):** Nasdaq-100 x2 (`QLD`), S&P 500 (`SPY`), Gold (`GLD`), Long Treasuries 20y+ (`TLT`), MSCI World Energy (`IXC`), T-Bills (`BIL`).
+- **User rules (hard constraints, validated at config load and in tests):**
+  - Never gold and long bonds at the same time; never 100% in one asset.
+  - Disinflationary boom → priority Nasdaq-100 x2 (+ S&P 500 / long bonds), no cash, no gold.
+  - Inflationary boom → priority Gold / S&P 500 mix (+ energy, a little cash), no long bonds.
+  - Inflationary bust → priority World Energy / T-bills mix (+ gold), no long bonds, no Nasdaq x2.
+  - Deflationary bust → priority long bonds (+ cash, a little S&P 500), no gold, no Nasdaq x2, no energy.
+- **Strategy grid:** per quadrant, priority share in {40, 55, 70, 85}% and, for two-asset priorities, first-asset share in {30, 50, 70}%; the remainder sleeve has fixed relative weights. Quadrants never observed in the window keep the middle grid value (identical paths are not duplicated).
+- **Backtest:** the quadrant read at month-end *t* sets the weights held during month *t+1*; monthly rebalancing with 0.1% cost on turnover; total returns from adjusted closes; vectorised over all strategies.
+- **Selection:** winner = max **Calmar** (CAGR / |max drawdown|), in-sample (the UI states it overstates future returns). References: S&P 500 buy & hold and classic Brown 25x4 rebalanced monthly.
+- **UI:** today's quadrant + recommended allocation (winner weights for the latest daily quadrant, assets to avoid, month-end rebalancing note), scorecard vs S&P 500, value/drawdown/regime-strip chart, strategy cloud (CAGR vs max drawdown, coloured by Calmar), winner weights by quadrant, top-20 table.
+
+### 5. Sidebar — Interactive AI Agent with Tool Calling (`sidebar.py`, `ollama_client.py`, `openrouter_client.py`, `tools.py`)
 Build a persistent assistant in `st.sidebar`:
 - **Provider Selector:** `Auto` (default: OpenRouter, then local Ollama), `OpenRouter` only, or `Ollama` only. In `Auto`, fail over to the selected local model when OpenRouter reports exhausted credits/free quota (402/429), a rejected key (401/403), an overloaded/degraded upstream provider (including the generic 400 "Provider returned error" returned after OpenRouter's own fallbacks) or a network failure; notify the user and show a badge with the model that actually answered. OpenRouter-side fallback models (`models` array, max 3) are configured in `config/llm_providers.json`. Cloud model list: live `GET /api/v1/models`, tool-capable (free only by default), config default first.
 - **Conversation Memory:** budget the history to the active context window; condense older messages into a running summary (cloud model), or drop them in local mode unless the user enables local summarization.

@@ -1,0 +1,65 @@
+"""Enhanced Brown Portfolio charts (synthetic result, no network)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from src.analytics import brown as b
+from src.analytics.macro_quadrants import Quadrant
+from src.charts import brown_plots as bp
+from tests.test_brown import CFG, synthetic_inputs
+
+
+@pytest.fixture(scope="module")
+def result() -> b.BrownResult:
+    n = 30
+    quadrants = [Quadrant.DISINFLATIONARY_BOOM] * 12 + [Quadrant.INFLATIONARY_BUST] * 18
+    rng = np.random.default_rng(1)
+    returns = {k: list(rng.normal(0.005, 0.03, n - 1)) for k in CFG.asset_keys}
+    return b.run_brown(CFG, synthetic_inputs(quadrants, returns))
+
+
+def test_equity_drawdown_regime_panels(result):
+    fig = bp.plot_equity_drawdown_regimes(result)
+    names = [tr.name for tr in fig.data]
+    # 3 value lines + 3 drawdown lines (no duplicate legend) + one strip per observed quadrant.
+    assert names[:2] == ["Enhanced Brown (winner)", "Enhanced Brown (winner)"]
+    assert sum(tr.showlegend is not False for tr in fig.data if tr.type == "scatter") == 3
+    strips = [tr.name for tr in fig.data if tr.type == "bar"]
+    assert strips == ["Disinflationary Boom", "Inflationary Bust"]
+    assert fig.data[0].y[0] == pytest.approx(CFG.initial_capital)
+    assert max(fig.data[1].y) <= 0.0  # drawdowns are never positive
+
+
+def test_strategy_cloud_marks_references(result):
+    fig = bp.plot_strategy_cloud(result)
+    assert len(fig.data[0].x) == len(result.specs)
+    labels = [tr.name for tr in fig.data[1:]]
+    assert labels == ["Enhanced Brown (winner)", "S&P 500 (buy & hold)", "Classic Brown 25x4"]
+    winner = result.reference_metrics.loc["Enhanced Brown (winner)"]
+    assert fig.data[1].y[0] == pytest.approx(winner["cagr_pct"])
+    assert fig.data[1].y[0] == pytest.approx(result.metrics.iloc[0]["cagr_pct"])
+
+
+def test_quadrant_weights_stack_to_100_and_flag_unobserved(result):
+    fig = bp.plot_quadrant_weights(result)
+    assert [tr.name for tr in fig.data] == [CFG.labels[k] for k in CFG.asset_keys]
+    totals = np.sum([np.array(tr.x) for tr in fig.data], axis=0)
+    assert np.allclose(totals, 100.0)
+    rows = list(fig.data[0].y)
+    assert rows[1] == "Inflationary Boom (not observed: default)"
+    assert rows[0] == "Disinflationary Boom"
+    colors = {tr.name: tr.marker.color for tr in fig.data}
+    assert colors[CFG.labels["GOLD"]] == bp.ASSET_COLORS["GOLD"]
+
+
+def test_recommendation_bars_only_held_assets(result):
+    reco = result.recommendation()
+    keys_by_label = {label: key for key, label in CFG.labels.items()}
+    fig = bp.plot_recommendation(reco, keys_by_label)
+    held = reco[reco["weight_pct"] > 0]
+    assert sorted(fig.data[0].y) == sorted(held["asset"])
+    assert "QLD" not in " ".join(fig.data[0].y)  # inflationary bust: Nasdaq x2 avoided
+    empty = bp.plot_recommendation(reco.assign(weight_pct=0.0), keys_by_label)
+    assert "No allocation" in empty.layout.annotations[0].text
