@@ -11,7 +11,7 @@
     "free_only": true,
     "max_context_tokens": 32768,
     "reasoning_effort": "low",
-    "app_title": "Equity Decision Support",
+    "app_title": "Investment Decision Support",
     "timeout_s": 120
   },
   "ollama": {

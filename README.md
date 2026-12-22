@@ -1,4 +1,4 @@
-# Equity Decision Support & Macro Regime App
+# Investment Decision Support & Macro Regime App
 
 Streamlit app for equity decision support, built on Yahoo Finance data:
 

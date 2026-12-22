@@ -268,7 +268,7 @@ class OpenRouterChatClient:
             base_url=cfg["base_url"],
             timeout=float(cfg.get("timeout_s", 120)),
             max_retries=1,
-            default_headers={"X-Title": cfg.get("app_title", "Equity Decision Support")},
+            default_headers={"X-Title": cfg.get("app_title", "Investment Decision Support")},
         )
 
     def _request(self, model: str, messages, tools, stream: bool, options) -> dict[str, Any]:

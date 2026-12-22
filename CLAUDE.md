@@ -1,4 +1,4 @@
-# CLAUDE.md — Equity Decision Support & Macro Regime App
+# CLAUDE.md — Investment Decision Support & Macro Regime App
 
 ## Project Overview
 This project industrializes an exploratory Jupyter Notebook (`finance.ipynb`) into a clean, modular, production-ready **Streamlit** web application for equity decision support.

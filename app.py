@@ -1,4 +1,4 @@
-"""Streamlit entrypoint: Equity Decision Support & Macro Regime App."""
+"""Streamlit entrypoint: Investment Decision Support & Macro Regime App."""
 
 from __future__ import annotations
 
@@ -15,13 +15,13 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 def main() -> None:
     st.set_page_config(
-        page_title="Equity Decision Support",
+        page_title="Investment Decision Support",
         page_icon="📈",
         layout="wide",
     )
     universe = sidebar.render_sidebar()
 
-    st.title("Equity Decision Support & Macro Regimes")
+    st.title("Investment Decision Support & Macro Regimes")
     st.caption(f"Universe: **{universe.name}** · {len(universe.tickers)} tickers · Yahoo Finance")
 
     tab_q, tab_o, tab_m, tab_b = st.tabs(
