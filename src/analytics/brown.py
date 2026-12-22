@@ -2,8 +2,8 @@
 
 Harry Browne's Permanent Portfolio holds stocks, long bonds, gold and cash in equal parts
 whatever the economy does. The "enhanced" version tilts the mix towards the asset classes
-favoured by the current macro quadrant (Tab 3's regime, point-in-time) and, above all,
-*avoids* the ones it penalises:
+favoured by the current macro quadrant (the Macro Quadrants tab's regime, point-in-time)
+and, above all, *avoids* the ones it penalises:
 
 * Disinflationary boom -> priority Nasdaq-100 x2, almost no cash, no gold.
 * Inflationary boom    -> priority gold / equities mix (equities = S&P 500 and/or

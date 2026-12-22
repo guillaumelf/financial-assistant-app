@@ -6,12 +6,13 @@ All market and fundamental data are sourced exclusively from **Yahoo Finance (`y
 
 The project environment, dependencies, and command execution are managed strictly with **`uv`** (`pyproject.toml` + `uv.lock`). Do not use raw `pip`, `venv`, or `requirements.txt`.
 
-The application consists of four core analytical views and an interactive, tool-calling **Ollama AI Agent** in the sidebar:
+The application consists of five core analytical views and an interactive, tool-calling **Ollama AI Agent** in the sidebar:
 1. **Quality Stock Screener** (Fundamental scoring, interactive filtering, and fundamental health charts).
 2. **Valuation & Market Timing Screener** (Opportunity Score table and multi-period Linear Regression Channel plots).
-3. **Macro Economic Quadrants** (Charles Gave & Didier Darcet 4-quadrant framework using Yahoo Finance market ratios across selectable regions).
-4. **Enhanced Brown Portfolio** (quadrant-driven ETF allocation: thousands of weightings and rebalancing rules simulated since ~2007 after costs and French flat tax, compared with the S&P 500; the best Calmar ratio gives today's recommended allocation).
-4. **Sidebar AI Agent** (OpenRouter cloud models by default with automatic fallback to local Ollama, dynamic model selection, tool calling to query live ticker/macro data, web research through an MCP web-search server, and context-aware interpretation of current screeners).
+3. **Stock Picking Quality/Value** (monthly DCA backtest: a quality stock pool bought only below its 3-year regression channel's -1/-2 std band once the RSI turns back above 30, never sold, vs. an S&P 500 DCA, with Interactive Brokers fees and French flat tax).
+4. **Macro Economic Quadrants** (Charles Gave & Didier Darcet 4-quadrant framework using Yahoo Finance market ratios across selectable regions).
+5. **Enhanced Brown Portfolio** (quadrant-driven ETF allocation: thousands of weightings and rebalancing rules simulated since ~2007 after costs and French flat tax, compared with the S&P 500; the best Calmar ratio gives today's recommended allocation).
+6. **Sidebar AI Agent** (OpenRouter cloud models by default with automatic fallback to local Ollama, dynamic model selection, tool calling to query live ticker/macro data, web research through an MCP web-search server, and context-aware interpretation of current screeners).
 
 ---
 
@@ -41,6 +42,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
 ├── config/
 │   ├── watchlists.json             # Custom watchlist (ported from finance.ipynb) + fallback index lists
 │   ├── macro_proxies.json          # Yahoo Finance tickers per region for Gave-Darcet quadrants
+│   ├── stock_picking.json          # Stock Picking: default quality pool, signal rules, IBKR fees
 │   ├── brown_portfolio.json        # Enhanced Brown Portfolio: ETFs, quadrant templates, weight grid
 │   ├── mcp_servers.json            # MCP servers exposed to the agent (DuckDuckGo web search by default)
 │   └── llm_providers.json          # Default provider, OpenRouter default/fallback models, limits
@@ -54,11 +56,13 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   │   ├── quality.py              # Quality Score logic + fundamental metrics + user filter engine
 │   │   ├── opportunity.py          # Opportunity Score table logic + linear regression channel math
 │   │   ├── macro_quadrants.py      # Gave-Darcet 4-quadrant market-ratio calculations & regime detection
+│   │   ├── stock_picking.py        # Quality/Value stock picking: point-in-time signals, DCA backtest
 │   │   └── brown.py                # Enhanced Brown Portfolio: strategy grid, monthly backtest, ranking
 │   ├── charts/
 │   │   ├── quality_plots.py        # FCF vs Net Income, Historical ROIC, Price vs Net Income
 │   │   ├── timing_plots.py         # Multi-period (10y, 3y, 1y, 6mo) 2x2 Regression Channels + MA200
 │   │   ├── quadrant_plots.py       # 2D Gave-Darcet Quadrant scatter/trajectory + ratio trend charts
+│   │   ├── picking_plots.py        # Stock picking value/drawdown paths, composition donuts
 │   │   └── brown_plots.py          # Equity/drawdown/regime strip, strategy cloud, quadrant weights
 │   ├── agent/
 │   │   ├── ollama_client.py        # Model discovery (/api/tags), tool-calling loop, streaming, fallback
@@ -71,13 +75,15 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │       ├── common.py               # Shared UI helpers (progress batches, styled tables, stock picker)
 │       ├── tab_quality.py          # Tab 1: Quality Screener + interactive filters + drill-down charts
 │       ├── tab_opportunity.py      # Tab 2: Opportunity Screener + Multi-period Regression Channel plot
-│       ├── tab_quadrants.py        # Tab 3: Multi-region Gave-Darcet Macro Quadrants
-│       ├── tab_brown.py            # Tab 4: Enhanced Brown Portfolio simulation & recommendation
+│       ├── tab_picking.py          # Tab 3: Stock Picking Quality/Value (DCA backtest vs S&P 500)
+│       ├── tab_quadrants.py        # Tab 4: Multi-region Gave-Darcet Macro Quadrants
+│       ├── tab_brown.py            # Tab 5: Enhanced Brown Portfolio simulation & recommendation
 │       └── sidebar.py              # Universe selector + interactive Ollama Agent chat
 └── tests/
     ├── test_quality.py
     ├── test_opportunity.py
     ├── test_macro_quadrants.py
+    ├── test_stock_picking.py       # Stock picking engine (signals, IBKR fees, DCA) & charts
     ├── test_brown*.py               # Brown engine & charts (synthetic markets)
     └── test_agent_*.py             # Agent tools, Ollama loop & MCP client (offline fakes)
 ```
@@ -132,7 +138,14 @@ Provide a selector in the sidebar allowing the user to run screeners on:
 - **Interactive Visualization:**
   - On selecting any ticker, render the **Multi-Period Regression Channel Grid** (default `5y`, `3y`, `1y`, `6mo`; the user can pick 1–4 periods among `10y`…`1mo`) showing Close Price, `MA200`, Linear Regression Trendline (with annualized CAGR % in legend), and `+/- 1 std` and `+/- 2 std` deviation bands.
 
-### 3. Tab 3 — Macro Quadrants: Charles Gave & Didier Darcet (`macro_quadrants.py` & `tab_quadrants.py`)
+### 3. Tab 3 — Stock Picking Quality/Value (`stock_picking.py` & `tab_picking.py`)
+Monthly DCA backtest: a quality stock pool bought only on dips vs. a passive S&P 500 DCA (`config/stock_picking.json`).
+- **Pool:** default AAPL, GOOGL, NVDA, AMZN, META, MSFT, AVGO, V, MA, BKNG; the user adds/removes tickers (multiselect, typed Yahoo tickers accepted) or asks the agent to override it, possibly by criteria (universe: S&P 100 by default, Euro Stoxx 50 for Europe, or a given country).
+- **Rules:** every month a fixed deposit (default $1,000, UI input). Passive: buy the S&P 500 (`SPY`, treated as accumulating). Active (one strategy per band): a pool stock is a buy when its adjusted close is at or below the lower **-1 std** (resp. **-2 std**) band of the trailing **3-year** linear regression channel (756 trading days, same maths as Tab 2, recomputed daily with past prices only) **and** its RSI (14d, simple means) crosses back above **30** (falling-knife guard). Executed at the next close with **all** the cash, water-filled towards equal weights with no cap; fractional shares; **never sell**. Cash waiting for a signal earns `BIL` (taxed).
+- **Frictions:** Interactive Brokers Pro **Tiered** fees (monthly volume tiers, min/max per order, pass-through third-party fees; EUR schedule for non-USD stocks, plus an FX conversion fee); dividends paid in cash on the ex-date net of the French flat tax (UI slider, default 31.4%); values are liquidation values.
+- **UI:** pool selector, period slider (month range, default 10 years), tax slider, monthly deposit; hindsight-bias warning; KPI row and scorecard (value if sold, deposited, XIRR, time-weighted max drawdown, cash waiting, buys, fees, taxes); value/drawdown chart (Tab 5 style); composition donuts of the two stock-picking portfolios (colour per ticker, small lines folded into "Other") with a detail table; buy log; today's signals per stock.
+
+### 4. Tab 4 — Macro Quadrants: Charles Gave & Didier Darcet (`macro_quadrants.py` & `tab_quadrants.py`)
 Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadrant macroeconomic framework, with a **Region Selector** (`United States`, `Eurozone`, `Global`).
 
 - **Theoretical Axes (Market-Implied Ratios):**
@@ -151,8 +164,8 @@ Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadra
   - A **2D Quadrant Phase Chart** plotting the last 12–36 months trail (monthly points) with the current month highlighted, clearly showing regime transitions.
   - Time-series subplots of the two underlying ratios vs. their moving averages, plus a concise summary card stating the **Current Regime** and favored asset classes.
 
-### 4. Tab 4 — Enhanced Brown Portfolio (`brown.py` & `tab_brown.py`)
-Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each) made regime-aware with the Gave-Darcet quadrant of Tab 3 (United States proxies, read point-in-time at each month-end; window from ~2007, incl. the 2008 crisis).
+### 5. Tab 5 — Enhanced Brown Portfolio (`brown.py` & `tab_brown.py`)
+Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each) made regime-aware with the Gave-Darcet quadrant of Tab 4 (United States proxies, read point-in-time at each month-end; window from ~2007, incl. the 2008 crisis).
 - **Assets (USD ETFs, `config/brown_portfolio.json`):** Nasdaq-100 x2 (`QLD`), S&P 500 (`SPY`), Gold (`GLD`), US Treasuries 7-10y (`IEF`, the 10-year note), MSCI World Energy (`IXC`), T-Bills (`BIL`).
 - **User rules (hard constraints, validated at config load and in tests):**
   - Never gold and long bonds at the same time; never 100% in one asset; never less than 5% on a held asset (`min_weight`: smaller lines are dropped and their weight is redistributed pro rata to the other held assets, except a capped Nasdaq x2).
@@ -165,7 +178,7 @@ Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each)
 - **Selection:** winner = max **Calmar** (CAGR / |max drawdown|) by default, or max **CAGR** (UI choice), in-sample (the UI states it overstates future returns). References: S&P 500 bought once and held, classic Brown 25x4 rebalanced once a year.
 - **UI:** tax and cost sliders; today's quadrant + target allocation (winner weights for the latest daily quadrant and coordinates, assets to avoid, winning rule and next trade date), scorecard vs S&P 500 (incl. costs and taxes paid), value/drawdown/regime-strip chart (with US inflation as a dashed purchasing-power curve; omitted if FRED is unreachable), best strategy per weighting type x rebalancing rule, winner weights by quadrant (dynamic: near the axes vs in the corner), strategy cloud (CAGR vs max drawdown, coloured by Calmar, shape = weighting type).
 
-### 5. Sidebar — Interactive AI Agent with Tool Calling (`sidebar.py`, `ollama_client.py`, `openrouter_client.py`, `tools.py`)
+### 6. Sidebar — Interactive AI Agent with Tool Calling (`sidebar.py`, `ollama_client.py`, `openrouter_client.py`, `tools.py`)
 Build a persistent assistant in `st.sidebar`:
 - **Provider Selector:** `Auto` (default: OpenRouter, then local Ollama), `OpenRouter` only, or `Ollama` only. In `Auto`, fail over to the selected local model when OpenRouter reports exhausted credits/free quota (402/429), a rejected key (401/403), an overloaded/degraded upstream provider (including the generic 400 "Provider returned error" returned after OpenRouter's own fallbacks) or a network failure; notify the user and show a badge with the model that actually answered. OpenRouter-side fallback models (`models` array, max 3) are configured in `config/llm_providers.json`. Cloud model list: live `GET /api/v1/models`, tool-capable (free only by default), config default first.
 - **Conversation Memory:** budget the history to the active context window; condense older messages into a running summary (cloud model), or drop them in local mode unless the user enables local summarization.

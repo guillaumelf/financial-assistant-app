@@ -701,3 +701,31 @@ def load_market(
 
 def default_start(end: pd.Timestamp, cfg: PickingConfig) -> pd.Timestamp:
     return end - pd.DateOffset(years=cfg.default_years)
+
+
+def current_status(market: PickingMarket, cfg: PickingConfig) -> pd.DataFrame:
+    """Where each pool stock stands at its last close: position in its 3-year channel
+    (in standard deviations), RSI, and whether a strategy would buy at the next close."""
+    rows = []
+    for ticker in market.tickers:
+        close = market.signal_close[ticker]
+        channel = rolling_channel(close, cfg.channel_days).iloc[-1]
+        z = (
+            (close.iloc[-1] - channel["Trend"]) / channel["Std"]
+            if np.isfinite(channel["Std"]) and channel["Std"] > 0
+            else np.nan
+        )
+        row = {
+            "ticker": ticker,
+            "name": market.names.get(ticker, ticker),
+            "date": close.index[-1],
+            "channel_z": float(z),
+            "rsi": float(rsi_series(close, cfg.rsi_window).iloc[-1]),
+        }
+        for s in cfg.strategies:
+            sig = buy_signals(close, s.std, cfg)
+            row[f"signal_{s.key}"] = bool(sig.iloc[-1])
+            fired = sig.index[sig.to_numpy()]
+            row[f"last_{s.key}"] = fired[-1] if len(fired) else pd.NaT
+        rows.append(row)
+    return pd.DataFrame(rows).set_index("ticker")

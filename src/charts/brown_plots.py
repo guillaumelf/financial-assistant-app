@@ -29,7 +29,7 @@ SERIES_COLORS = {
 VALUE_WIDTH = 3.5
 DRAWDOWN_WIDTH = 2.5
 INFLATION_COLOR = "#59636e"  # neutral ink (theme TEXT_SECONDARY), dashed
-# Quadrant strip: the notebook's quadrant hues (Tab 3 washes), opaque enough to read.
+# Quadrant strip: the notebook's quadrant hues (Macro Quadrants tab washes), opaque enough to read.
 QUADRANT_COLORS = {
     Quadrant.DISINFLATIONARY_BOOM: "rgba(128, 0, 128, 0.55)",
     Quadrant.INFLATIONARY_BOOM: "rgba(46, 160, 67, 0.60)",

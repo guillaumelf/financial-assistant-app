@@ -7,7 +7,7 @@ import logging
 import streamlit as st
 from dotenv import load_dotenv
 
-from src.ui import sidebar, tab_brown, tab_opportunity, tab_quadrants, tab_quality
+from src.ui import sidebar, tab_brown, tab_opportunity, tab_picking, tab_quadrants, tab_quality
 
 load_dotenv()  # OPENROUTER_API_KEY etc. from a git-ignored local file, if present
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -24,10 +24,11 @@ def main() -> None:
     st.title("Investment Decision Support & Macro Regimes")
     st.caption(f"Universe: **{universe.name}** · {len(universe.tickers)} tickers · Yahoo Finance")
 
-    tab_q, tab_o, tab_m, tab_b = st.tabs(
+    tab_q, tab_o, tab_p, tab_m, tab_b = st.tabs(
         [
             "🏆 Quality Screener",
             "🎯 Valuation & Timing",
+            "💎 Stock Picking Quality/Value",
             "🧭 Macro Quadrants",
             "🛡️ Enhanced Brown Portfolio",
         ]
@@ -36,6 +37,8 @@ def main() -> None:
         tab_quality.render(universe)
     with tab_o:
         tab_opportunity.render(universe)
+    with tab_p:
+        tab_picking.render()
     with tab_m:
         tab_quadrants.render()
     with tab_b:
