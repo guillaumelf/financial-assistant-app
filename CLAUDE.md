@@ -2,7 +2,7 @@
 
 ## Project Overview
 This project industrializes an exploratory Jupyter Notebook (`finance.ipynb`) into a clean, modular, production-ready **Streamlit** web application for equity decision support.
-All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**, with one approved exception: US CPI inflation from **FRED** (public CSV, no API key), which Yahoo does not provide (real 10-year rate for the Enhanced Brown Portfolio gold filter). The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
+All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**. The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
 
 The project environment, dependencies, and command execution are managed strictly with **`uv`** (`pyproject.toml` + `uv.lock`). Do not use raw `pip`, `venv`, or `requirements.txt`.
 
@@ -19,7 +19,7 @@ The application consists of four core analytical views and an interactive, tool-
 - **Package & Project Manager:** `uv` (Astral) — all dependencies declared in `pyproject.toml`, locked in `uv.lock`, and executed via `uv run`
 - **Language:** Python 3.14 (pinned in `.python-version`)
 - **Frontend:** Streamlit (wide layout, English UI, `st.tabs` or `st.navigation`)
-- **Data & Quant:** `yfinance`, `pandas`, `numpy`, `scikit-learn` (`LinearRegression`), `lxml`, `requests` (for index constituent scraping and the FRED CPI CSV)
+- **Data & Quant:** `yfinance`, `pandas`, `numpy`, `scikit-learn` (`LinearRegression`), `lxml`, `requests` (for index constituent scraping)
 - **Visualization:** `plotly` (preferred for responsive interactive charts in Streamlit; maintain visual parity with `finance.ipynb` color schemes and statistical bands)
 - **Cloud LLM (default):** OpenRouter through the `openai` SDK (OpenAI-compatible API, `base_url=https://openrouter.ai/api/v1`), API key from `OPENROUTER_API_KEY` (environment, git-ignored local dotenv file loaded with `python-dotenv`, or Streamlit secrets). Default model: best free tool-calling model, configured in `config/llm_providers.json`
 - **Local LLM / Agent (fallback):** `ollama` official Python SDK (supporting `chat(..., tools=..., stream=True)`) connecting to `http://localhost:11434`
@@ -47,7 +47,6 @@ Maintain strict separation between data acquisition, financial calculations, vis
 ├── src/
 │   ├── data/
 │   │   ├── yf_client.py            # Cached yfinance fetchers, batching/retry logic, MultiIndex cleanup
-│   │   ├── fred_client.py          # Cached FRED CSV fetcher (US CPI only — the one non-Yahoo source)
 │   │   ├── universes.py            # Auto-fetchers for S&P 100 & Euro Stoxx 50 + Personal Watchlist
 │   │   └── parsers.py              # Resilient financial statement row extractors
 │   ├── analytics/
@@ -160,11 +159,10 @@ Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each)
   - Inflationary boom → priority Gold / S&P 500 mix (+ energy, a little cash), no long bonds.
   - Inflationary bust → priority World Energy / T-bills mix (+ gold), no long bonds, no Nasdaq x2.
   - Deflationary bust → priority long bonds (+ cash, a little S&P 500), no gold, no Nasdaq x2, no energy.
-- **Gold & real rates:** real 10y rate = `^TNX` minus US CPI YoY (FRED `CPIAUCSL`, each print counted from the month after the one it refers to; a missing print keeps the last known inflation). Gold-filter variants in the grid: `none` (gold whenever the quadrant allows it), `falling` (gold only if the real rate is below its level 6 months earlier), `low` (gold only if the real rate is below 1%); filtered-out gold goes to T-bills.
-- **Strategy grid:** per quadrant, priority share in {40, 55, 70, 85}% and, for two-asset priorities, first-asset share in {30, 50, 70}%, times the 3 gold-filter variants; the remainder sleeve has fixed relative weights. Quadrants never observed in the window keep the middle grid value (identical paths are not duplicated).
+- **Strategy grid:** per quadrant, priority share in {40, 55, 70, 85}% and, for two-asset priorities, first-asset share in {30, 50, 70}%; the remainder sleeve has fixed relative weights. Quadrants never observed in the window keep the middle grid value (identical paths are not duplicated).
 - **Backtest:** the quadrant read at month-end *t* sets the weights held during month *t+1*; monthly rebalancing with 0.1% cost on turnover; total returns from adjusted closes; vectorised over all strategies.
 - **Selection:** winner = max **Calmar** (CAGR / |max drawdown|), in-sample (the UI states it overstates future returns). References: S&P 500 buy & hold and classic Brown 25x4 rebalanced monthly.
-- **UI:** today's quadrant + recommended allocation (winner weights for the latest daily quadrant and gold-filter state, assets to avoid, month-end rebalancing note), real 10y rate and the winning gold rule vs the other variants, scorecard vs S&P 500, value/drawdown/regime-strip/real-rate chart, winner weights by quadrant, strategy cloud (CAGR vs max drawdown, coloured by Calmar).
+- **UI:** today's quadrant + recommended allocation (winner weights for the latest daily quadrant, assets to avoid, month-end rebalancing note), scorecard vs S&P 500, value/drawdown/regime-strip chart, strategy cloud (CAGR vs max drawdown, coloured by Calmar), winner weights by quadrant, top-20 table.
 
 ### 5. Sidebar — Interactive AI Agent with Tool Calling (`sidebar.py`, `ollama_client.py`, `openrouter_client.py`, `tools.py`)
 Build a persistent assistant in `st.sidebar`:

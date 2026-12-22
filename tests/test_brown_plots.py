@@ -17,8 +17,7 @@ def result() -> b.BrownResult:
     quadrants = [Quadrant.DISINFLATIONARY_BOOM] * 12 + [Quadrant.INFLATIONARY_BUST] * 18
     rng = np.random.default_rng(1)
     returns = {k: list(rng.normal(0.005, 0.03, n - 1)) for k in CFG.asset_keys}
-    real = list(np.linspace(-1, 2, n))
-    return b.run_brown(CFG, synthetic_inputs(quadrants, returns, real))
+    return b.run_brown(CFG, synthetic_inputs(quadrants, returns))
 
 
 def test_equity_drawdown_regime_panels(result):
@@ -65,12 +64,3 @@ def test_recommendation_bars_only_held_assets(result):
     assert "QLD" not in " ".join(fig.data[0].y)  # inflationary bust: Nasdaq x2 avoided
     empty = bp.plot_recommendation(reco.assign(weight_pct=0.0), keys_by_label)
     assert "No allocation" in empty.layout.annotations[0].text
-
-
-def test_equity_chart_adds_real_rate_panel_only_with_rate_data(result):
-    fig = bp.plot_equity_drawdown_regimes(result)
-    assert fig.data[-1].name == "Real 10y rate"
-    assert len(fig.layout.annotations) == 4
-    no_rates = b.run_brown(CFG, synthetic_inputs([Quadrant.INFLATIONARY_BOOM] * 20, {}))
-    fig = bp.plot_equity_drawdown_regimes(no_rates)
-    assert len(fig.layout.annotations) == 3

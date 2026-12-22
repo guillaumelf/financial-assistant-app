@@ -38,15 +38,5 @@
       "avoid": ["GOLD", "NDX2X", "ENERGY"]
     }
   },
-  "classic_brown": {"SPX": 0.25, "LONG_BONDS": 0.25, "GOLD": 0.25, "CASH": 0.25},
-  "gold_filter": {
-    "_comment": "Real 10y rate = ^TNX (Yahoo) minus US CPI YoY (FRED CPIAUCSL, counted from the month after the observation month). Grid variants: 'none' (gold whenever the quadrant allows it), 'falling' (gold only if the real rate is below its level lookback_months ago), 'low' (gold only if the real rate is below threshold_pct). Filtered-out gold goes to redirect_to.",
-    "nominal_yield_ticker": "^TNX",
-    "cpi_series": "CPIAUCSL",
-    "cpi_publication_lag_months": 1,
-    "variants": ["none", "falling", "low"],
-    "lookback_months": 6,
-    "threshold_pct": 1.0,
-    "redirect_to": "CASH"
-  }
+  "classic_brown": {"SPX": 0.25, "LONG_BONDS": 0.25, "GOLD": 0.25, "CASH": 0.25}
 }

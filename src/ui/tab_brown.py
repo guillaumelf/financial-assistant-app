@@ -8,7 +8,6 @@ import streamlit as st
 from src.analytics import brown as b
 from src.analytics.macro_quadrants import X_COL, Y_COL, MacroDataError, Quadrant
 from src.charts import brown_plots
-from src.data.fred_client import FredError
 from src.data.yf_client import TICKER_ERRORS
 from src.ui.tab_quadrants import QUADRANT_ICONS
 
@@ -26,44 +25,6 @@ METRIC_COLUMNS = {
 def _load_result() -> b.BrownResult:
     cfg = b.load_brown_config()
     return b.run_brown(cfg, b.load_brown_inputs(cfg))
-
-
-def _render_gold_rule(result: b.BrownResult) -> None:
-    """Real 10y rate today and the winner's gold rule (vs the filters it did not pick)."""
-    gf, rates = result.cfg.gold_filter, result.inputs.rates
-    if gf is None or rates is None:
-        return
-    now = rates.iloc[-1]
-    st.metric(
-        "Real 10y rate (gold driver)",
-        f"{now[b.REAL_COL]:+.2f}%",
-        f"{now[b.REAL_COL] - now[b.REAL_PREV_COL]:+.2f} pp over {gf.lookback_months} months",
-        delta_color="inverse",  # a rising real rate is bad news for gold
-        help="10-year Treasury yield (^TNX) minus US CPI inflation over 12 months (FRED "
-        "CPIAUCSL, latest published print). Gold pays no coupon: it tends to suffer when "
-        "the real rate rises.",
-    )
-    st.caption(f"10y yield {now[b.NOMINAL_COL]:.2f}% − CPI inflation {now[b.CPI_COL]:.2f}%.")
-    winner = result.winner_spec().gold_filter
-    filters = [result.specs[i].gold_filter for i in result.metrics["id"]]
-    calmar = result.metrics.groupby(filters)["calmar"].max()  # best Calmar per rule
-    best = {b.GoldFilter(k): float(v) for k, v in calmar.items()}  # groupby yields plain str
-    text = f"**Winning gold rule:** {gf.describe(winner)}."
-    if winner is b.GoldFilter.NONE:
-        would_block = [
-            v for v in best if v is not b.GoldFilter.NONE and b.gold_blocked(rates, v, gf)[-1]
-        ]
-        others = ", ".join(f"{gf.short(v)}: {best[v]:.2f}" for v in best if v is not winner)
-        text += (
-            f" Real-rate filters lowered the backtest's best Calmar ({others} vs "
-            f"{best[winner]:.2f})"
-        )
-        if would_block:
-            text += "; they would exclude gold today"
-        text += "."
-    elif result.gold_blocked_now():
-        text += f" Gold is excluded today: its weight goes to {result.cfg.labels[gf.redirect_to]}."
-    st.markdown(text)
 
 
 def _render_recommendation(result: b.BrownResult) -> None:
@@ -93,7 +54,6 @@ def _render_recommendation(result: b.BrownResult) -> None:
             avoided = result.cfg.quadrants[quadrant].avoid
             if avoided:
                 st.markdown("**Avoid:** " + " · ".join(result.cfg.labels[a] for a in avoided))
-            _render_gold_rule(result)
         with right:
             st.markdown("**Recommended allocation (winning strategy)**")
             st.plotly_chart(
@@ -132,7 +92,7 @@ def render() -> None:
     try:
         with st.spinner("Loading ETF prices and simulating every strategy..."):
             result = _load_result()
-    except (b.BrownConfigError, MacroDataError, FredError, ValueError, *TICKER_ERRORS) as exc:
+    except (b.BrownConfigError, MacroDataError, ValueError, *TICKER_ERRORS) as exc:
         st.error(f"Could not run the simulation: {exc}")
         return
 
@@ -167,10 +127,8 @@ def render() -> None:
         st.dataframe(assets, hide_index=True, width="stretch")
         proxies = ", ".join(f"{role}: `{tk}`" for role, tk in result.inputs.proxies.items())
         st.caption(
-            f"Data: {proxies}. The quadrant read at each month-end close sets the "
+            f"Regime proxies: {proxies}. The quadrant read at each month-end close sets the "
             "weights held during the next month (no look-ahead). Total returns from Yahoo "
-            "adjusted closes; benchmark = SPY buy & hold. Real 10y rate = 10y yield minus "
-            "US CPI inflation (FRED, each print counted from the month after it refers to). "
-            "Edit `config/brown_portfolio.json` to "
+            "adjusted closes; benchmark = SPY buy & hold. Edit `config/brown_portfolio.json` to "
             "change assets, quadrant templates or the grid."
         )

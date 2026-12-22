@@ -35,21 +35,14 @@ QUADRANT_COLORS = {
 
 
 def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
-    """Value of $initial (winner vs S&P 500 vs classic Brown), drawdowns, quadrant strip and,
-    when available, the real 10-year rate that drives the gold filter."""
-    rates = result.inputs.rates
-    titles = ["Portfolio value ($)", "Drawdown (%)", "Macro quadrant (month-end)"]
-    heights = [0.6, 0.25, 0.15]
-    if rates is not None:
-        titles.append("Real 10y rate (%): 10y Treasury yield minus CPI inflation")
-        heights = [0.5, 0.2, 0.1, 0.2]
+    """Value of $initial (winner vs S&P 500 vs classic Brown), drawdowns, quadrant strip."""
     fig = make_subplots(
-        rows=len(titles),
+        rows=3,
         cols=1,
         shared_xaxes=True,
-        row_heights=heights,
-        vertical_spacing=0.05,
-        subplot_titles=titles,
+        row_heights=[0.6, 0.25, 0.15],
+        vertical_spacing=0.04,
+        subplot_titles=("Portfolio value ($)", "Drawdown (%)", "Macro quadrant (month-end)"),
     )
     series = {
         "Enhanced Brown (winner)": result.equity(),
@@ -94,20 +87,7 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
             row=3,
             col=1,
         )
-    if rates is not None:
-        fig.add_scatter(
-            x=rates.index,
-            y=rates[b.REAL_COL],
-            name="Real 10y rate",
-            showlegend=False,  # single series, named by the panel title
-            line={"color": t.TEXT_PRIMARY, "width": 1.5},
-            hovertemplate="Real 10y rate: %{y:.2f}%<extra></extra>",
-            row=4,
-            col=1,
-        )
-        fig.update_yaxes(ticksuffix="%", zeroline=True, zerolinewidth=1.5, row=4, col=1)
-    height = 720 if rates is None else 860
-    t.base_layout(fig, "Enhanced Brown Portfolio vs S&P 500", height=height)
+    t.base_layout(fig, "Enhanced Brown Portfolio vs S&P 500", height=720)
     fig.update_layout(bargap=0, barmode="overlay")
     fig.update_yaxes(tickprefix="$", tickformat=",.0f", row=1, col=1)
     fig.update_yaxes(ticksuffix="%", row=2, col=1)
