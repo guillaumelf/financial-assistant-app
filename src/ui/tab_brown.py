@@ -119,34 +119,34 @@ def _render_scorecard(result: b.BrownResult) -> None:
 
 
 def _render_best_by_rule(result: b.BrownResult) -> None:
-    st.markdown("**Best strategy for each weighting type and rebalancing rule**")
-    columns = [
-        "rank",
-        "weighting",
-        "rebalancing",
-        "cagr_pct",
-        "max_drawdown_pct",
-        "calmar",
-        "costs_usd",
-        "taxes_usd",
-        "strategy",
-    ]
-    best = result.best_by_rule()[columns]
-    best["strategy"] = best["strategy"].str.rsplit(" · ", n=1).str[0]  # rule has its column
-    st.dataframe(
-        best,
-        column_config=METRIC_COLUMNS,
-        hide_index=True,
-        width="stretch",
-    )
-    st.caption(
-        "Rank among all strategies (1 = winner). *Fixed per quadrant*: one priority share per "
-        "quadrant (D-Boom / I-Boom / I-Bust / D-Bust). *Driven by coordinates*: the priority "
-        "share grows from its minimum near the axes to its maximum deep in the quadrant's "
-        "corner. *mix* = split of two-asset priorities (Gold/equities, Energy/T-bills); "
-        "*I-Boom QLD x%* = share of the portfolio moved from the S&P 500 to the Nasdaq-100 x2 "
-        "in an inflationary boom (capped at 10%)."
-    )
+    with st.expander("Best strategy for each weighting type and rebalancing rule"):
+        columns = [
+            "rank",
+            "weighting",
+            "rebalancing",
+            "cagr_pct",
+            "max_drawdown_pct",
+            "calmar",
+            "costs_usd",
+            "taxes_usd",
+            "strategy",
+        ]
+        best = result.best_by_rule()[columns]
+        best["strategy"] = best["strategy"].str.rsplit(" · ", n=1).str[0]  # rule has its column
+        st.dataframe(
+            best,
+            column_config=METRIC_COLUMNS,
+            hide_index=True,
+            width="stretch",
+        )
+        st.caption(
+            "Rank among all strategies (1 = winner). *Fixed per quadrant*: one priority share per "
+            "quadrant (D-Boom / I-Boom / I-Bust / D-Bust). *Driven by coordinates*: the priority "
+            "share grows from its minimum near the axes to its maximum deep in the quadrant's "
+            "corner. *mix* = split of two-asset priorities (Gold/equities, Energy/T-bills); "
+            "*I-Boom QLD x%* = share of the portfolio moved from the S&P 500 to the Nasdaq-100 x2 "
+            "in an inflationary boom (capped at 10%)."
+        )
 
 
 def render() -> None:
