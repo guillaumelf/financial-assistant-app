@@ -786,7 +786,10 @@ def round_percentages(values: Sequence[float]) -> np.ndarray:
     raw = np.asarray(values, dtype=float)
     floors = np.floor(raw)
     missing = round(float(raw.sum() - floors.sum()))
-    order = np.argsort(-(raw - floors), kind="stable")
+    # Remainders rounded so float noise (59.4999...) cannot break ties; ties go to the
+    # larger weights.
+    remainders = np.round(raw - floors, 9)
+    order = np.lexsort((-raw, -remainders))
     floors[order[:missing]] += 1
     return floors.astype(int)
 
