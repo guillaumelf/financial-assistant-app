@@ -173,12 +173,11 @@ def test_rebalance_masks():
 # ---------------------------------------------------------------------------
 
 
-def run(targets, returns, rebalance=None, dist=None, cost=0.0, tax=0.0):
+def run(targets, returns, rebalance=None, cost=0.0, tax=0.0):
     targets = np.asarray(targets, dtype=float)[None]  # (1, T, A)
     returns = np.asarray(returns, dtype=float)
     rebalance = np.ones(targets.shape[1], bool) if rebalance is None else np.asarray(rebalance)
-    dist = np.zeros_like(returns) if dist is None else np.asarray(dist, dtype=float)
-    return b.simulate(targets, rebalance, returns, dist, cost, tax)
+    return b.simulate(targets, rebalance, returns, cost, tax)
 
 
 def test_single_asset_compounds_returns_minus_initial_cost():
@@ -224,10 +223,11 @@ def test_realised_losses_are_carried_forward():
     assert out.paths[0, -1] == pytest.approx(1.0)
 
 
-def test_distributions_are_taxed_when_paid_and_reinvested():
-    out = run([[1.0]] * 3, [[0.0], [0.0]], dist=[[0.01], [0.01]], tax=0.3)
-    assert out.paths[0, -1] == pytest.approx(1.007**2)
-    assert out.taxes[0] == pytest.approx(0.003 + 0.003 * 1.007)
+def test_accumulating_etfs_pay_no_tax_until_a_sale():
+    # Buy and hold: nothing is taxed along the way, only the liquidation value bears the tax.
+    out = run([[1.0]] * 3, [[0.10], [0.10]], rebalance=[1, 0, 0], tax=0.3)
+    assert out.taxes[0] == 0.0
+    assert out.paths[0, -1] == pytest.approx(1.21 - 0.3 * 0.21)
 
 
 def test_path_metrics_known_values():
@@ -251,26 +251,19 @@ def test_align_inputs_starts_when_everything_is_known_and_keeps_partial_month():
     cols = [*CFG.asset_keys, b.BENCHMARK_COL]
     total = pd.DataFrame({k: np.linspace(100, 120, n) for k in cols}, index=days)
     total.loc[:"2024-02-10", "NDX2X"] = np.nan  # QLD listed later
-    prices = total * 0.9
     ratios = pd.DataFrame({X_COL: [np.nan] * 10 + [5.0] * (n - 10), Y_COL: -3.0}, index=days)
-    inputs = b.align_inputs(total, ratios, {"Equities": "SPY"}, prices)
+    inputs = b.align_inputs(total, ratios, {"Equities": "SPY"})
     assert inputs.closes.index[0] == pd.Timestamp("2024-02-29")  # first complete month-end
     assert inputs.closes.index[-1] == pd.Timestamp("2024-05-15")  # partial current month
-    assert inputs.prices.index.equals(inputs.closes.index)
     assert set(inputs.regimes["quadrant"]) == {Quadrant.DISINFLATIONARY_BOOM}
     assert inputs.daily_regime["quadrant"] == Quadrant.DISINFLATIONARY_BOOM
-    with pytest.raises(ValueError, match="price-only"):
-        b.align_inputs(total, ratios, {}, prices.iloc[:-30])
 
 
-def test_split_returns_separates_distributions():
+def test_monthly_returns_from_total_return_closes():
     dates = pd.date_range("2020-01-31", periods=3, freq="ME")
     closes = pd.DataFrame({"CASH": [100.0, 101.0, 102.01]}, index=dates)
-    prices = pd.DataFrame({"CASH": [100.0, 100.0, 100.0]}, index=dates)
-    inputs = b.BrownInputs(closes, pd.DataFrame(), pd.Series(dtype=object), {}, prices)
-    price_ret, dist = b.split_returns(inputs, ["CASH"])
-    assert price_ret.ravel() == pytest.approx([0.0, 0.0])
-    assert dist.ravel() == pytest.approx([0.01, 0.01])
+    inputs = b.BrownInputs(closes, pd.DataFrame(), pd.Series(dtype=object), {})
+    assert b.monthly_returns(inputs, ["CASH"]).ravel() == pytest.approx([0.01, 0.01])
 
 
 # ---------------------------------------------------------------------------

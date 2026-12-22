@@ -241,20 +241,17 @@ def fetch_price_history(ticker: str, period: str = "10y") -> pd.DataFrame:
 
 
 @st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
-def download_closes(
-    tickers: tuple[str, ...], period: str = "max", adjusted: bool = True
-) -> pd.DataFrame:
-    """Batch-download daily closes for several tickers (one column per ticker).
+def download_closes(tickers: tuple[str, ...], period: str = "max") -> pd.DataFrame:
+    """Batch-download daily adjusted closes for several tickers (one column per ticker).
 
-    ``adjusted=True``: total-return closes (dividends and splits); ``False``: price-only
-    closes (split-adjusted, distributions excluded). ``tickers`` is a tuple so the call is
-    hashable for caching. Columns for tickers Yahoo could not serve are entirely NaN.
+    ``tickers`` is a tuple so the call is hashable for caching. Columns for tickers
+    Yahoo could not serve are entirely NaN.
     """
     raw = with_retry(
         lambda: yf.download(
             list(tickers),
             period=period,
-            auto_adjust=adjusted,
+            auto_adjust=True,
             progress=False,
             threads=False,
             group_by="column",

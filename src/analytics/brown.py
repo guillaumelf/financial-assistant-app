@@ -20,7 +20,8 @@ the strategies differ by:
 * the rebalancing rule: every month, every 3 months, once a year or on quadrant change.
 
 Realistic frictions for a French taxable account (CTO): ``cost_rate`` of every traded amount,
-and the flat tax ``tax_rate`` on ETF distributions (when paid) and on realised capital gains
+and the flat tax ``tax_rate`` on realised capital gains only (accumulating ETFs: dividends
+are reinvested inside the fund, so nothing is taxed until a sale)
 (net of carried-forward losses). Values are *liquidation values*: what is left after selling
 everything and paying the tax on unrealised gains — so buy & hold and active strategies
 compare fairly. The winner (max Calmar ratio: CAGR / |max drawdown|) gives today's
@@ -154,7 +155,7 @@ class BrownConfig:
     benchmark: str
     initial_capital: float
     cost_rate: float  # share of every traded amount (brokerage + FX + spread)
-    tax_rate: float  # French flat tax (PFU) on distributions and realised gains
+    tax_rate: float  # French flat tax (PFU) on realised gains (accumulating ETFs)
     priority_shares: tuple[float, ...]
     assets: dict[str, str]  # asset key -> Yahoo ticker
     labels: dict[str, str]
@@ -438,7 +439,6 @@ class BrownInputs:
     regimes: pd.DataFrame  # X_COL, Y_COL, quadrant
     daily_regime: pd.Series  # latest daily (X, Y, quadrant) for today's recommendation
     proxies: dict[str, str]
-    prices: pd.DataFrame | None = None  # price-only closes (same columns): distributions
     cpi: pd.Series | None = None  # monthly CPI on the same dates (display only)
 
 
@@ -446,7 +446,6 @@ def align_inputs(
     total_closes: pd.DataFrame,
     ratios: pd.DataFrame,
     proxies: dict[str, str],
-    price_closes: pd.DataFrame | None = None,
 ) -> BrownInputs:
     """Keep months where the regime and every price are known (start = first such
     month-end). Months are keyed by calendar month, dated by the last trading close."""
@@ -465,14 +464,6 @@ def align_inputs(
     if closes.isna().any().any():
         raise ValueError("Missing asset prices after the start month")
     dates = pd.DatetimeIndex(stamp.reindex(closes.index).to_numpy())
-    prices = None
-    if price_closes is not None:
-        prices = month_end_closes(price_closes)
-        prices.index = prices.index.to_period("M")
-        prices = prices.reindex(closes.index)
-        if prices.isna().any().any():
-            raise ValueError("Missing price-only closes after the start month")
-        prices.index = dates
     closes.index = regimes.index = dates
     xy = ratios[[X_COL, Y_COL]].dropna().iloc[-1]
     daily = pd.Series(
@@ -483,11 +474,11 @@ def align_inputs(
             "quadrant": classify_quadrant(xy[X_COL], xy[Y_COL]),
         }
     )
-    return BrownInputs(closes, regimes, daily, proxies, prices)
+    return BrownInputs(closes, regimes, daily, proxies)
 
 
 def load_brown_inputs(cfg: BrownConfig) -> BrownInputs:
-    """Fetch ETF (total-return and price-only) and regime-proxy closes, align them monthly."""
+    """Fetch ETF total-return closes and regime proxies, align them monthly (+ CPI)."""
     macro_cfg = load_macro_config()
     resolved = resolve_region_proxies(cfg.region, macro_cfg)
     ratios = compute_ratios(resolved.closes, ma_window_days(macro_cfg))
@@ -498,8 +489,7 @@ def load_brown_inputs(cfg: BrownConfig) -> BrownInputs:
         return pd.DataFrame(cols)
 
     total = frame(download_closes(tickers, "max"))
-    prices = frame(download_closes(tickers, "max", adjusted=False))
-    inputs = align_inputs(total, ratios, dict(resolved.tickers), prices)
+    inputs = align_inputs(total, ratios, dict(resolved.tickers))
     if cfg.inflation_series:
         try:
             cpi = align_cpi(fetch_fred_series(cfg.inflation_series), inputs.closes.index)
@@ -521,19 +511,11 @@ def align_cpi(cpi: pd.Series, dates: pd.DatetimeIndex) -> pd.Series:
     return aligned.rename("cpi")
 
 
-def split_returns(inputs: BrownInputs, columns: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
-    """Monthly ``(price, distribution)`` returns, ``(T - 1, len(columns))`` each.
-
-    Distributions = total return (adjusted closes) minus price return (raw closes); without
-    price-only data everything is treated as price return (no distribution tax).
-    """
-    total = inputs.closes[list(columns)].to_numpy(dtype=float)
-    total_ret = total[1:] / total[:-1] - 1.0
-    if inputs.prices is None:
-        return total_ret, np.zeros_like(total_ret)
-    price = inputs.prices[list(columns)].to_numpy(dtype=float)
-    dist = np.clip(total_ret - (price[1:] / price[:-1] - 1.0), 0.0, None)
-    return total_ret - dist, dist
+def monthly_returns(inputs: BrownInputs, columns: Sequence[str]) -> np.ndarray:
+    """``(T - 1, len(columns))`` total returns between month-ends. The ETFs are treated as
+    accumulating (dividends reinvested inside the fund): adjusted closes are their price."""
+    closes = inputs.closes[list(columns)].to_numpy(dtype=float)
+    return closes[1:] / closes[:-1] - 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -551,8 +533,7 @@ class SimOutput:
 def simulate(
     targets: np.ndarray,
     rebalance: np.ndarray,
-    price_ret: np.ndarray,
-    dist_ret: np.ndarray,
+    returns: np.ndarray,
     cost_rate: float,
     tax_rate: float,
 ) -> SimOutput:
@@ -560,13 +541,12 @@ def simulate(
 
     ``targets``: ``(S, T, A)`` target weights read at each month-end.
     ``rebalance``: ``(T,)`` month-ends where the portfolio is traded back to its targets
-    (the first one buys from cash). ``price_ret`` / ``dist_ret``: ``(T - 1, A)`` price and
-    distribution returns over each month.
+    (the first one buys from cash). ``returns``: ``(T - 1, A)`` asset returns over each
+    month (accumulating ETFs: no distribution, hence no tax until a sale).
 
     * Trades pay ``cost_rate`` of the traded amount.
     * Sales realise gains against an average cost basis (French PMP); the flat tax applies
       to the net gain after losses carried forward (losses never expire here).
-    * Distributions are taxed when paid, the rest is reinvested in the same asset.
     * Each value is the liquidation value: holdings minus the tax that selling everything
       would trigger on the unrealised net gain.
     """
@@ -596,11 +576,7 @@ def simulate(
             hold = new_hold
             costs += cost
             taxes += tax
-        paid = hold * dist_ret[t]
-        taxes += tax_rate * paid.sum(axis=1)
-        reinvested = paid * (1.0 - tax_rate)
-        hold = hold * (1.0 + price_ret[t]) + reinvested
-        basis = basis + reinvested
+        hold = hold * (1.0 + returns[t])
         unrealised = (hold - basis).sum(axis=1) - losses
         values[:, t + 1] = hold.sum(axis=1) - tax_rate * np.clip(unrealised, 0.0, None)
     return SimOutput(values, costs, taxes)
@@ -741,7 +717,7 @@ def run_brown(
     regimes = inputs.regimes
     q_idx = np.array([QUADRANTS.index(Quadrant(q)) for q in regimes["quadrant"]])
     x, y = regimes[X_COL].to_numpy(float), regimes[Y_COL].to_numpy(float)
-    price_ret, dist_ret = split_returns(inputs, cfg.asset_keys)
+    returns = monthly_returns(inputs, cfg.asset_keys)
 
     observed = {int(i) for i in q_idx[:-1]}  # regimes that actually drove a month
     specs = restrict_to_observed(specs, cfg, observed)
@@ -753,16 +729,14 @@ def run_brown(
         out = simulate(
             targets,
             rebalance_mask(rule, dates, q_idx),
-            price_ret,
-            dist_ret,
+            returns,
             cfg.cost_rate,
             cfg.tax_rate,
         )
         paths[members], costs[members], taxes[members] = out.paths, out.costs, out.taxes
 
-    cash_total = price_ret + dist_ret
     has_cash = "CASH" in cfg.asset_keys
-    cash = cash_total[:, cfg.asset_keys.index("CASH")] if has_cash else np.zeros(n - 1)
+    cash = returns[:, cfg.asset_keys.index("CASH")] if has_cash else np.zeros(n - 1)
     metrics = path_metrics(paths, dates, cash)
     metrics["costs_usd"] = costs * cfg.initial_capital
     metrics["taxes_usd"] = taxes * cfg.initial_capital
@@ -775,16 +749,15 @@ def run_brown(
     metrics.insert(1, "rank", np.arange(1, len(metrics) + 1))
 
     # References: S&P 500 bought once and held; classic Brown 25x4 on its own rebalancing.
-    b_price, b_dist = split_returns(inputs, [BENCHMARK_COL])
+    bench_returns = monthly_returns(inputs, [BENCHMARK_COL])
     buy_once = np.zeros(n, dtype=bool)
     buy_once[0] = True
-    bench = simulate(np.ones((1, n, 1)), buy_once, b_price, b_dist, cfg.cost_rate, cfg.tax_rate)
+    bench = simulate(np.ones((1, n, 1)), buy_once, bench_returns, cfg.cost_rate, cfg.tax_rate)
     classic_w = np.array([cfg.classic_brown.get(k, 0.0) for k in cfg.asset_keys])
     classic = simulate(
         np.broadcast_to(classic_w, (1, n, len(classic_w))).copy(),
         rebalance_mask(cfg.classic_rebalancing, dates, q_idx),
-        price_ret,
-        dist_ret,
+        returns,
         cfg.cost_rate,
         cfg.tax_rate,
     )

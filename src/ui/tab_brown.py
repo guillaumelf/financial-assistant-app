@@ -24,7 +24,7 @@ METRIC_COLUMNS = {
     "taxes_usd": st.column_config.NumberColumn(
         "Taxes paid",
         format="dollar",
-        help="Flat tax paid along the way (distributions and realised gains). The tax still "
+        help="Flat tax paid on gains realised when rebalancing. The tax still "
         "due on unrealised gains is already deducted from the liquidation value.",
     ),
     "rank": st.column_config.NumberColumn("Rank", format="%d"),
@@ -165,8 +165,9 @@ def render() -> None:
         round(cfg.tax_rate * 100, 1),
         step=0.1,
         format="%.1f%%",
-        help="Applied to ETF distributions when paid and to realised capital gains (net of "
-        "carried-forward losses). Values are shown as if everything were sold, after tax.",
+        help="Accumulating ETFs: nothing is taxed until a sale. Applied to the capital "
+        "gains realised when rebalancing (net of carried-forward losses); values are shown "
+        "as if everything were sold, after tax.",
     )
     cost_pct = c2.slider(
         "Trading costs (% of each traded amount)",
@@ -220,9 +221,9 @@ def render() -> None:
             f"Regime proxies: {proxies}. The quadrant read at a month-end close sets the "
             "targets; trades only happen on the strategy's rebalancing dates (calendar "
             "quarter-ends, December, or a quadrant change). Taxes: average cost basis (PMP), "
-            "realised losses carried forward without expiry, distributions taxed when paid and "
-            "reinvested (US withholding tax and its credit ignored). Total returns from Yahoo "
-            "adjusted closes, distributions from the gap with raw closes. Benchmark = SPY bought "
+            "realised losses carried forward without expiry; ETFs treated as accumulating "
+            "(dividends reinvested in the fund, no tax before a sale). Total returns from "
+            "Yahoo adjusted closes. Benchmark = SPY bought "
             "once and held; classic Brown 25x4 rebalanced once a year. Edit "
             "`config/brown_portfolio.json` to change assets, quadrant templates or the grid."
         )
