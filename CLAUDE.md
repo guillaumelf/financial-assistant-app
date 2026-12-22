@@ -155,7 +155,7 @@ Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadra
 Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each) made regime-aware with the Gave-Darcet quadrant of Tab 3 (United States proxies, read point-in-time at each month-end; window from ~2007, incl. the 2008 crisis).
 - **Assets (USD ETFs, `config/brown_portfolio.json`):** Nasdaq-100 x2 (`QLD`), S&P 500 (`SPY`), Gold (`GLD`), US Treasuries 7-10y (`IEF`, the 10-year note), MSCI World Energy (`IXC`), T-Bills (`BIL`).
 - **User rules (hard constraints, validated at config load and in tests):**
-  - Never gold and long bonds at the same time; never 100% in one asset.
+  - Never gold and long bonds at the same time; never 100% in one asset; never less than 5% on a held asset (`min_weight`: smaller lines are dropped and their weight is redistributed pro rata to the other held assets, except a capped Nasdaq x2).
   - Disinflationary boom → priority Nasdaq-100 x2 (+ S&P 500 / long bonds), no cash, no gold.
   - Inflationary boom → priority Gold / equities mix, equities = S&P 500 with at most 10% of the portfolio in Nasdaq-100 x2 (taken from the S&P 500; 0/5/10% tested by the grid) (+ energy, a little cash), no long bonds.
   - Inflationary bust → priority World Energy / T-bills mix (+ gold), no long bonds, no Nasdaq x2.

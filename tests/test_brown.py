@@ -32,6 +32,9 @@ def all_weight_sets(spec: b.StrategySpec) -> np.ndarray:
     return np.stack([spec.quadrant_weights(CFG, [s] * 4) for s in (lo, hi)])
 
 
+IBOOM = list(Q).index(Quadrant.INFLATIONARY_BOOM)
+
+
 def test_shipped_config_respects_every_rule_for_every_grid_point():
     gold, bonds = CFG.asset_keys.index("GOLD"), CFG.asset_keys.index("LONG_BONDS")
     grid = b.strategy_grid(CFG)
@@ -44,6 +47,9 @@ def test_shipped_config_respects_every_rule_for_every_grid_point():
             assert np.allclose(w.sum(axis=1), 1.0)
             assert (w >= 0).all() and (w < 1).all()  # never 100% in one asset
             assert not ((w[:, gold] > 0) & (w[:, bonds] > 0)).any()  # never gold AND bonds
+            held = w[w > 0]
+            assert (held >= CFG.min_weight - 1e-9).all()  # never less than 5% on a held asset
+            assert w[IBOOM, CFG.asset_keys.index("NDX2X")] <= 0.10 + 1e-9  # Nasdaq x2 cap
             for qi, quadrant in enumerate(Q):
                 for asset in CFG.quadrants[quadrant].avoid:
                     assert w[qi, CFG.asset_keys.index(asset)] == 0.0
@@ -471,3 +477,35 @@ def test_restrict_maps_unseen_quadrants_to_defaults_instead_of_dropping():
     assert kept.priority[1] == d_priority[1]
     assert kept.mix[1] == d_mix[1] and kept.split[1] == b.default_split_values(CFG)[1]
     assert kept.priority[2] == 0.4 and kept.mix[2] == 0.3  # observed quadrant untouched
+
+
+def test_lines_below_the_floor_are_redistributed_pro_rata():
+    assert CFG.min_weight == 0.05
+    # I-Boom 85% priority (30% gold / 70% S&P 500), remainder 70% energy / 30% T-bills:
+    # T-bills would be 4.5% -> sold, their weight spread over the other lines.
+    spec = b.StrategySpec((1.0, 0.3, 0.3, 1.0), priority=(0.85,) * 4)
+    w = dict(zip(CFG.asset_keys, spec.weights(CFG)[IBOOM], strict=True))
+    assert w["CASH"] == 0.0
+    base = {"GOLD": 0.255, "SPX": 0.595, "ENERGY": 0.105}
+    for k, v in base.items():
+        assert w[k] == pytest.approx(v + 0.045 * v / 0.955)
+    assert sum(w.values()) == pytest.approx(1.0)
+
+
+def test_floor_never_pushes_the_capped_nasdaq_x2_above_10pct():
+    s = [0.0] * 4
+    s[IBOOM] = 0.10
+    spec = b.StrategySpec((1.0, 0.3, 0.3, 1.0), priority=(0.85,) * 4, split=tuple(s))
+    w = dict(zip(CFG.asset_keys, spec.weights(CFG)[IBOOM], strict=True))
+    assert w["NDX2X"] == pytest.approx(0.10)
+    assert w["CASH"] == 0.0 and sum(w.values()) == pytest.approx(1.0)
+
+
+def test_floor_applies_month_by_month_to_dynamic_weights():
+    spec = b.StrategySpec(
+        (1.0, 0.3, 0.3, 1.0), weighting=b.Weighting.DYNAMIC, share_range=(0.3, 0.85), scale_pct=10
+    )
+    q_idx = np.full(3, IBOOM)
+    w = spec.targets(CFG, q_idx, np.array([0.1, 20.0, 60.0]), np.array([0.1, 20.0, 60.0]))
+    held = w[w > 0]
+    assert (held >= 0.05 - 1e-12).all() and np.allclose(w.sum(axis=1), 1.0)

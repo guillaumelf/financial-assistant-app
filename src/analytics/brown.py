@@ -11,6 +11,7 @@ favoured by the current macro quadrant (Tab 3's regime, point-in-time) and, abov
   the grid), no long bonds.
 * Inflationary bust    -> priority world energy / T-bills mix (+ gold), no long bonds.
 * Deflationary bust    -> priority long bonds (+ cash), no gold.
+* Never less than 5% on a held asset: smaller lines are redistributed pro rata.
 * Gold and long bonds are never held at the same time.
 
 Each quadrant has a *priority* sleeve and a *remainder* sleeve (fixed relative weights);
@@ -196,6 +197,7 @@ class BrownConfig:
     dynamic: DynamicConfig | None = None
     inflation_series: str | None = None  # FRED CPI series id (display only)
     mutually_exclusive: tuple[tuple[str, str], ...] = (("GOLD", "LONG_BONDS"),)
+    min_weight: float = 0.0  # a held asset never weighs less (dropped and redistributed)
 
     @property
     def asset_keys(self) -> list[str]:
@@ -256,6 +258,7 @@ def parse_brown_config(raw: Mapping) -> BrownConfig:
         dynamic=dynamic,
         inflation_series=raw.get("inflation_series"),
         mutually_exclusive=tuple(tuple(pair) for pair in raw.get("mutually_exclusive", [])),
+        min_weight=float(raw.get("min_weight", 0.0)),
     )
     validate_config(cfg)
     return cfg
@@ -292,6 +295,8 @@ def validate_config(cfg: BrownConfig) -> None:
             raise BrownConfigError(f"{quadrant.value}: mix_options must be in [0, 1]")
     if not all(0 < s < 1 for s in cfg.priority_shares):
         raise BrownConfigError("priority_shares must be in (0, 1): never 100% in one sleeve")
+    if not 0 <= cfg.min_weight < 0.5:
+        raise BrownConfigError("min_weight must be in [0, 0.5)")
     if not (0 <= cfg.cost_rate < 1 and 0 <= cfg.tax_rate < 1):
         raise BrownConfigError("cost_rate and tax_rate must be in [0, 1)")
     if not cfg.rebalancing:
@@ -355,6 +360,31 @@ class StrategySpec:
             w[rows, dst] += moved
         return w
 
+    def apply_floor(self, cfg: BrownConfig, w: np.ndarray, q_idx: np.ndarray) -> np.ndarray:
+        """No held asset below ``cfg.min_weight``: smaller lines are sold and their weight goes
+        to the other held assets pro rata. A capped split asset (e.g. Nasdaq x2 at 10% in an
+        inflationary boom) receives nothing, so its cap holds. One pass is enough: the
+        receivers only grow."""
+        floor = cfg.min_weight
+        if floor <= 0:
+            return w
+        small = (w > 0) & (w < floor - 1e-12)
+        if not small.any():
+            return w
+        freed = np.where(small, w, 0.0).sum(axis=1, keepdims=True)
+        w = np.where(small, 0.0, w)
+        receivers = w > 0
+        keys = cfg.asset_keys
+        for qi, q in enumerate(QUADRANTS):
+            tpl = cfg.quadrants[q]
+            if tpl.split is not None and self.split_of(qi):
+                receivers[q_idx == qi, keys.index(tpl.split[1])] = False
+        pool = np.where(receivers, w, 0.0)
+        total = pool.sum(axis=1, keepdims=True)
+        pool = np.where(total > 0, pool, w)  # nobody eligible: share with every held asset
+        total = pool.sum(axis=1, keepdims=True)
+        return w + freed * pool / total
+
     def priority_share(self, q_idx: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         if self.weighting is Weighting.FIXED:
             return np.asarray(self.priority, dtype=float)[q_idx]
@@ -368,13 +398,15 @@ class StrategySpec:
         p, r = self.poles(cfg)
         share = self.priority_share(q_idx, x, y)[:, None]
         q_idx = np.asarray(q_idx)
-        return self.apply_split(cfg, share * p[q_idx] + (1.0 - share) * r[q_idx], q_idx)
+        w = self.apply_split(cfg, share * p[q_idx] + (1.0 - share) * r[q_idx], q_idx)
+        return self.apply_floor(cfg, w, q_idx)
 
     def quadrant_weights(self, cfg: BrownConfig, shares: Sequence[float]) -> np.ndarray:
         """``(Q, A)`` weights for one priority share per quadrant."""
         p, r = self.poles(cfg)
         s = np.asarray(shares, dtype=float)[:, None]
-        return self.apply_split(cfg, s * p + (1.0 - s) * r, np.arange(len(QUADRANTS)))
+        q_idx = np.arange(len(QUADRANTS))
+        return self.apply_floor(cfg, self.apply_split(cfg, s * p + (1.0 - s) * r, q_idx), q_idx)
 
     def weights(self, cfg: BrownConfig) -> np.ndarray:
         """``(Q, A)`` weights of a FIXED strategy (DYNAMIC: weights deep in the corners)."""
