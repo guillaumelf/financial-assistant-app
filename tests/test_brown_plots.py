@@ -102,3 +102,8 @@ def test_equity_chart_draws_inflation_and_thick_lines(result):
     assert fig.data[1].line.width == bp.DRAWDOWN_WIDTH
     no_cpi = bp.plot_equity_drawdown_regimes(result)
     assert not [tr for tr in no_cpi.data if tr.name == "US inflation (CPI)"]
+
+
+def test_legends_sit_below_the_plots_not_under_the_title(result):
+    for fig in (bp.plot_equity_drawdown_regimes(result), bp.plot_strategy_cloud(result)):
+        assert fig.layout.legend.yanchor == "top" and fig.layout.legend.y < 0

@@ -38,6 +38,15 @@ QUADRANT_COLORS = {
 }
 
 
+def _legend_below(fig: go.Figure, y: float, bottom: int) -> None:
+    """Horizontal legend under the plot: above it, it wraps into the title (and the subplot
+    titles) on narrow screens."""
+    fig.update_layout(
+        margin={"t": 60, "b": bottom},
+        legend={"orientation": "h", "yanchor": "top", "y": y, "x": 0.0, "xanchor": "left"},
+    )
+
+
 def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
     """Value of $initial (winner vs S&P 500 vs classic Brown, with US inflation as the
     purchasing-power yardstick), drawdowns, quadrant strip."""
@@ -108,8 +117,9 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
             row=3,
             col=1,
         )
-    t.base_layout(fig, "Enhanced Brown Portfolio vs S&P 500", height=720)
+    t.base_layout(fig, "Enhanced Brown Portfolio vs S&P 500", height=780)
     fig.update_layout(bargap=0, barmode="overlay")
+    _legend_below(fig, y=-0.05, bottom=90)
     fig.update_yaxes(tickprefix="$", tickformat=",.0f", row=1, col=1)
     fig.update_yaxes(ticksuffix="%", row=2, col=1)
     fig.update_yaxes(visible=False, showgrid=False, range=[0, 1], row=3, col=1)
@@ -177,8 +187,9 @@ def plot_strategy_cloud(result: b.BrownResult) -> go.Figure:
             },
             hovertemplate=f"{name}<br>CAGR %{{y:.1f}}% · Max DD %{{x:.1f}}%<extra></extra>",
         )
-    t.base_layout(fig, "All simulated strategies: return vs worst drawdown", height=520)
+    t.base_layout(fig, "All simulated strategies: return vs worst drawdown", height=560)
     fig.update_layout(hovermode="closest")
+    _legend_below(fig, y=-0.2, bottom=110)
     fig.update_xaxes(
         title_text="Max drawdown (%) — closer to 0 is better",
         ticksuffix="%",
