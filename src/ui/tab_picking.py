@@ -20,7 +20,16 @@ FIRST_MONTH = pd.Period("2000-01", freq="M")
 METRIC_COLUMNS = {
     "final_value_usd": st.column_config.NumberColumn("Value if sold", format="dollar"),
     "invested_usd": st.column_config.NumberColumn("Deposited", format="dollar"),
-    "gain_usd": st.column_config.NumberColumn("Net gain", format="dollar"),
+    "gain_before_tax_usd": st.column_config.NumberColumn(
+        "Gain before tax",
+        format="dollar",
+        help="Value before the flat tax on unrealised gains, minus the deposits.",
+    ),
+    "gain_usd": st.column_config.NumberColumn(
+        "Gain after tax",
+        format="dollar",
+        help="Value if sold (after the flat tax on the unrealised gain) minus the deposits.",
+    ),
     "xirr_pct": st.column_config.NumberColumn(
         "Annual return (XIRR)",
         format="%.1f%%",

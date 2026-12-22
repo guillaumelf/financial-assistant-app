@@ -230,6 +230,10 @@ def test_metrics_and_composition(result):
     assert (m["invested_usd"] == m["invested_usd"].iloc[0]).all()
     assert np.isfinite(m["xirr_pct"]).all()
     assert (m["max_drawdown_pct"] <= 0).all()
+    # Tax only on the gain: gain before tax - tax if sold = gain after tax.
+    assert (m["gain_before_tax_usd"] - m["tax_if_sold_usd"]).to_numpy() == pytest.approx(
+        m["gain_usd"].to_numpy()
+    )
     comp = result.composition("lower_1std")
     assert comp.sum() == pytest.approx(
         result.strategies["lower_1std"].holdings.sum()

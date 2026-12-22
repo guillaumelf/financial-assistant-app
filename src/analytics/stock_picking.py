@@ -369,6 +369,7 @@ class PickingResult:
                     "strategy": res.label,
                     "final_value_usd": final,
                     "invested_usd": invested,
+                    "gain_before_tax_usd": final + res.final_tax - invested,
                     "gain_usd": final - invested,
                     "cash_usd": float(res.cash.iloc[-1]),
                     "xirr_pct": 100
