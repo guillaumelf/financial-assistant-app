@@ -2,7 +2,7 @@
 
 ## Project Overview
 This project industrializes an exploratory Jupyter Notebook (`finance.ipynb`) into a clean, modular, production-ready **Streamlit** web application for equity decision support.
-All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**. The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
+All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**, with one approved exception: US CPI from **FRED** (public CSV, no API key), which Yahoo does not provide — used only to draw the inflation curve of the Enhanced Brown Portfolio. The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
 
 The project environment, dependencies, and command execution are managed strictly with **`uv`** (`pyproject.toml` + `uv.lock`). Do not use raw `pip`, `venv`, or `requirements.txt`.
 
@@ -19,7 +19,7 @@ The application consists of four core analytical views and an interactive, tool-
 - **Package & Project Manager:** `uv` (Astral) — all dependencies declared in `pyproject.toml`, locked in `uv.lock`, and executed via `uv run`
 - **Language:** Python 3.14 (pinned in `.python-version`)
 - **Frontend:** Streamlit (wide layout, English UI, `st.tabs` or `st.navigation`)
-- **Data & Quant:** `yfinance`, `pandas`, `numpy`, `scikit-learn` (`LinearRegression`), `lxml`, `requests` (for index constituent scraping)
+- **Data & Quant:** `yfinance`, `pandas`, `numpy`, `scikit-learn` (`LinearRegression`), `lxml`, `requests` (for index constituent scraping and the FRED CPI CSV)
 - **Visualization:** `plotly` (preferred for responsive interactive charts in Streamlit; maintain visual parity with `finance.ipynb` color schemes and statistical bands)
 - **Cloud LLM (default):** OpenRouter through the `openai` SDK (OpenAI-compatible API, `base_url=https://openrouter.ai/api/v1`), API key from `OPENROUTER_API_KEY` (environment, git-ignored local dotenv file loaded with `python-dotenv`, or Streamlit secrets). Default model: best free tool-calling model, configured in `config/llm_providers.json`
 - **Local LLM / Agent (fallback):** `ollama` official Python SDK (supporting `chat(..., tools=..., stream=True)`) connecting to `http://localhost:11434`
@@ -47,6 +47,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
 ├── src/
 │   ├── data/
 │   │   ├── yf_client.py            # Cached yfinance fetchers, batching/retry logic, MultiIndex cleanup
+│   │   ├── fred_client.py          # Cached FRED CSV fetcher (US CPI only — the one non-Yahoo source)
 │   │   ├── universes.py            # Auto-fetchers for S&P 100 & Euro Stoxx 50 + Personal Watchlist
 │   │   └── parsers.py              # Resilient financial statement row extractors
 │   ├── analytics/
@@ -162,7 +163,7 @@ Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each)
 - **Strategy grid:** each quadrant has a priority sleeve and a remainder sleeve (fixed relative weights). Two weighting types: *fixed* (priority share per quadrant in {40, 55, 70, 85}%) and *dynamic* (the share grows from a minimum {30, 45}% near the axes to a maximum {70, 85}% deep in the quadrant's corner, corner intensity = `tanh(|X|/s)·tanh(|Y|/s)`, s in {10, 20, 30}%). Both are crossed with the two-asset priority splits ({30, 50, 70}% first asset) and the rebalancing rule (every month, every 3 months at calendar quarter-ends, once a year in December, on quadrant change). Quadrants never observed in the window keep the middle grid value (identical paths are not duplicated).
 - **Backtest (French CTO):** the regime read at month-end *t* sets the targets for month *t+1*; trades only on the rule's rebalancing dates, paying a cost on every traded amount (UI slider, default 0.5%: brokerage + FX + spread). French flat tax (UI slider, default 31.4%) on distributions when paid (total-return minus price-only closes) and on realised gains (average cost basis, losses carried forward). Values are liquidation values (tax on unrealised gains deducted) for strategies and references alike; vectorised over all strategies.
 - **Selection:** winner = max **Calmar** (CAGR / |max drawdown|), in-sample (the UI states it overstates future returns). References: S&P 500 bought once and held, classic Brown 25x4 rebalanced once a year.
-- **UI:** tax and cost sliders; today's quadrant + target allocation (winner weights for the latest daily quadrant and coordinates, assets to avoid, winning rule and next trade date), scorecard vs S&P 500 (incl. costs and taxes paid), value/drawdown/regime-strip chart, best strategy per weighting type x rebalancing rule, winner weights by quadrant (dynamic: near the axes vs in the corner), strategy cloud (CAGR vs max drawdown, coloured by Calmar, shape = weighting type).
+- **UI:** tax and cost sliders; today's quadrant + target allocation (winner weights for the latest daily quadrant and coordinates, assets to avoid, winning rule and next trade date), scorecard vs S&P 500 (incl. costs and taxes paid), value/drawdown/regime-strip chart (with US inflation as a dashed purchasing-power curve; omitted if FRED is unreachable), best strategy per weighting type x rebalancing rule, winner weights by quadrant (dynamic: near the axes vs in the corner), strategy cloud (CAGR vs max drawdown, coloured by Calmar, shape = weighting type).
 
 ### 5. Sidebar — Interactive AI Agent with Tool Calling (`sidebar.py`, `ollama_client.py`, `openrouter_client.py`, `tools.py`)
 Build a persistent assistant in `st.sidebar`:

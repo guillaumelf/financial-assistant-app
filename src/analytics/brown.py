@@ -33,8 +33,10 @@ Timing: the regime read at a month-end close sets the targets held during the ne
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -53,7 +55,10 @@ from src.analytics.macro_quadrants import (
     ma_window_days,
     resolve_region_proxies,
 )
+from src.data.fred_client import FredError, fetch_fred_series
 from src.data.yf_client import download_closes
+
+log = logging.getLogger(__name__)
 
 BROWN_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "brown_portfolio.json"
 MONTHS_PER_YEAR = 12
@@ -158,6 +163,7 @@ class BrownConfig:
     rebalancing: tuple[Rebalance, ...] = (Rebalance.MONTHLY,)
     classic_rebalancing: Rebalance = Rebalance.YEARLY
     dynamic: DynamicConfig | None = None
+    inflation_series: str | None = None  # FRED CPI series id (display only)
     mutually_exclusive: tuple[tuple[str, str], ...] = (("GOLD", "LONG_BONDS"),)
 
     @property
@@ -212,6 +218,7 @@ def parse_brown_config(raw: Mapping) -> BrownConfig:
         rebalancing=rebalancing,
         classic_rebalancing=classic_rebalancing,
         dynamic=dynamic,
+        inflation_series=raw.get("inflation_series"),
         mutually_exclusive=tuple(tuple(pair) for pair in raw.get("mutually_exclusive", [])),
     )
     validate_config(cfg)
@@ -432,6 +439,7 @@ class BrownInputs:
     daily_regime: pd.Series  # latest daily (X, Y, quadrant) for today's recommendation
     proxies: dict[str, str]
     prices: pd.DataFrame | None = None  # price-only closes (same columns): distributions
+    cpi: pd.Series | None = None  # monthly CPI on the same dates (display only)
 
 
 def align_inputs(
@@ -491,7 +499,26 @@ def load_brown_inputs(cfg: BrownConfig) -> BrownInputs:
 
     total = frame(download_closes(tickers, "max"))
     prices = frame(download_closes(tickers, "max", adjusted=False))
-    return align_inputs(total, ratios, dict(resolved.tickers), prices)
+    inputs = align_inputs(total, ratios, dict(resolved.tickers), prices)
+    if cfg.inflation_series:
+        try:
+            cpi = align_cpi(fetch_fred_series(cfg.inflation_series), inputs.closes.index)
+        except FredError as exc:  # the curve is optional: keep the simulation
+            log.warning("Inflation curve unavailable: %s", exc)
+        else:
+            inputs = dataclasses.replace(inputs, cpi=cpi)
+    return inputs
+
+
+def align_cpi(cpi: pd.Series, dates: pd.DatetimeIndex) -> pd.Series:
+    """Monthly CPI (FRED observation dates) on the month-end ``dates``; months not yet
+    published stay NaN (the curve simply stops)."""
+    monthly = cpi.dropna()
+    monthly.index = pd.DatetimeIndex(monthly.index).to_period("M")
+    monthly = monthly[~monthly.index.duplicated(keep="last")]
+    aligned = monthly.reindex(pd.DatetimeIndex(dates).to_period("M"))
+    aligned.index = pd.DatetimeIndex(dates)
+    return aligned.rename("cpi")
 
 
 def split_returns(inputs: BrownInputs, columns: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
@@ -634,6 +661,13 @@ class BrownResult:
 
     def winner_spec(self) -> StrategySpec:
         return self.specs[self.winner]
+
+    def inflation(self) -> pd.Series | None:
+        """Start capital grown with US CPI: the value needed to keep purchasing power."""
+        cpi = self.inputs.cpi
+        if cpi is None or cpi.dropna().empty or pd.isna(cpi.iloc[0]):
+            return None
+        return (cpi / cpi.iloc[0] * self.cfg.initial_capital).dropna().rename("US inflation")
 
     def _regime_arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         regimes = self.inputs.regimes

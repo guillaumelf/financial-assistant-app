@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
+import pandas as pd
 import pytest
 
 from src.analytics import brown as b
@@ -86,3 +89,16 @@ def test_dynamic_winner_weights_show_both_ends(result):
     assert rows[2] == "Inflationary Boom — near the axes*"
     ndx = dict(zip(rows, fig.data[0].x, strict=True))
     assert ndx[rows[0]] == pytest.approx(30.0) and ndx[rows[1]] == pytest.approx(85.0)
+
+
+def test_equity_chart_draws_inflation_and_thick_lines(result):
+    cpi = pd.Series(np.linspace(100, 105, len(result.dates)), index=result.dates)
+    res = b.run_brown(CFG, dataclasses.replace(result.inputs, cpi=cpi))
+    fig = bp.plot_equity_drawdown_regimes(res)
+    infl = [tr for tr in fig.data if tr.name == "US inflation (CPI)"]
+    assert len(infl) == 1 and infl[0].line.dash == "dash"
+    assert infl[0].y[0] == pytest.approx(CFG.initial_capital)
+    assert fig.data[0].line.width == bp.VALUE_WIDTH > 2
+    assert fig.data[1].line.width == bp.DRAWDOWN_WIDTH
+    no_cpi = bp.plot_equity_drawdown_regimes(result)
+    assert not [tr for tr in no_cpi.data if tr.name == "US inflation (CPI)"]

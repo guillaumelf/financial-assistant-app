@@ -25,6 +25,10 @@ SERIES_COLORS = {
     "S&P 500": t.TREND_BLUE,
     "Classic Brown 25x4": "#b58900",
 }
+# Thicker than the app default: three overlapping paths must stay readable.
+VALUE_WIDTH = 3.5
+DRAWDOWN_WIDTH = 2.5
+INFLATION_COLOR = "#59636e"  # neutral ink (theme TEXT_SECONDARY), dashed
 # Quadrant strip: the notebook's quadrant hues (Tab 3 washes), opaque enough to read.
 QUADRANT_COLORS = {
     Quadrant.DISINFLATIONARY_BOOM: "rgba(128, 0, 128, 0.55)",
@@ -35,7 +39,8 @@ QUADRANT_COLORS = {
 
 
 def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
-    """Value of $initial (winner vs S&P 500 vs classic Brown), drawdowns, quadrant strip."""
+    """Value of $initial (winner vs S&P 500 vs classic Brown, with US inflation as the
+    purchasing-power yardstick), drawdowns, quadrant strip."""
     fig = make_subplots(
         rows=3,
         cols=1,
@@ -60,7 +65,7 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
             y=values,
             name=name,
             legendgroup=name,
-            line={"color": color, "width": t.LINE_WIDTH},
+            line={"color": color, "width": VALUE_WIDTH},
             hovertemplate=f"{name}: $%{{y:,.0f}}<extra></extra>",
             row=1,
             col=1,
@@ -72,9 +77,21 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
             name=name,
             legendgroup=name,
             showlegend=False,
-            line={"color": color, "width": 1.5},
+            line={"color": color, "width": DRAWDOWN_WIDTH},
             hovertemplate=f"{name}: %{{y:.1f}}%<extra></extra>",
             row=2,
+            col=1,
+        )
+    inflation = result.inflation()
+    if inflation is not None:
+        # Purchasing-power yardstick: dashed neutral ink, distinct from the three portfolios.
+        fig.add_scatter(
+            x=inflation.index,
+            y=inflation,
+            name="US inflation (CPI)",
+            line={"color": INFLATION_COLOR, "width": VALUE_WIDTH - 1, "dash": "dash"},
+            hovertemplate="Inflation: $%{y:,.0f}<extra></extra>",
+            row=1,
             col=1,
         )
     regimes = result.inputs.regimes["quadrant"].map(Quadrant)

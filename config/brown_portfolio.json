@@ -7,6 +7,7 @@
   "tax_rate": 0.314,
   "rebalancing": ["monthly", "quarterly", "yearly", "on_change"],
   "classic_brown_rebalancing": "yearly",
+  "inflation_series": "CPIAUCSL",
   "priority_shares": [0.4, 0.55, 0.7, 0.85],
   "dynamic": {
     "_comment": "Coordinate-driven weighting: the priority share moves from min_share (point near an axis) to max_share (deep in the quadrant's corner). Corner intensity = tanh(|X| / scale) * tanh(|Y| / scale), X and Y being Tab 3's % deviations from the 7-year moving average.",

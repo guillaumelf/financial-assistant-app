@@ -150,4 +150,4 @@ Project layout and functional specifications: see [`CLAUDE.md`](CLAUDE.md).
 | `config/mcp_servers.json` | MCP servers available to the agent |
 | `config/llm_providers.json` | Default provider, OpenRouter default/fallback models, context and reasoning settings |
 
-> Educational decision-support tool — not investment advice. Data: Yahoo Finance via `yfinance`.
+> Educational decision-support tool — not investment advice. Data: Yahoo Finance via `yfinance`; US CPI from [FRED](https://fred.stlouisfed.org/series/CPIAUCSL) (inflation curve of the Enhanced Brown Portfolio).

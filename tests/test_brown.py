@@ -378,3 +378,32 @@ def test_dynamic_winner_uses_todays_coordinates(market):
 def test_run_brown_needs_a_year_of_data():
     with pytest.raises(ValueError, match="13 month-ends"):
         b.run_brown(CFG, synthetic_inputs([Quadrant.INFLATIONARY_BOOM] * 6, {}))
+
+
+# ---------------------------------------------------------------------------
+# Inflation curve (display only)
+# ---------------------------------------------------------------------------
+
+
+def test_align_cpi_maps_months_and_leaves_unpublished_months_empty():
+    cpi = pd.Series(
+        [100.0, 101.0, 102.0], index=pd.to_datetime(["2024-01-01", "2024-02-01", "2024-03-01"])
+    )
+    dates = pd.DatetimeIndex(
+        pd.to_datetime(["2024-01-31", "2024-02-29", "2024-03-28", "2024-04-15"])
+    )
+    aligned = b.align_cpi(cpi, dates)
+    assert aligned.index.equals(dates)
+    assert aligned.iloc[:3].tolist() == [100.0, 101.0, 102.0]
+    assert np.isnan(aligned.iloc[-1])  # April CPI not published yet
+
+
+def test_inflation_curve_starts_at_capital(market):
+    cpi = pd.Series(np.linspace(100, 110, len(market.closes)), index=market.closes.index)
+    cpi.iloc[-1] = np.nan
+    res = b.run_brown(CFG, dataclasses.replace(market, cpi=cpi))
+    curve = res.inflation()
+    assert curve.iloc[0] == CFG.initial_capital
+    assert curve.iloc[-1] == pytest.approx(CFG.initial_capital * cpi.iloc[-2] / 100)
+    assert len(curve) == len(cpi) - 1
+    assert b.run_brown(CFG, market).inflation() is None  # no CPI data: no curve
