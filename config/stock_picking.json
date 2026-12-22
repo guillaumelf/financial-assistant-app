@@ -17,7 +17,12 @@
     "mode": "quality_top",
     "universe": "sp100",
     "top_n": 20,
-    "min_quality_score": 60
+    "min_quality_score": 60,
+    "min_roic": 15,
+    "min_earnings_growth": 12,
+    "max_net_debt_ebitda": 2,
+    "max_pe_vs_median": 1,
+    "max_peg": 1.5
   },
   "yahoo_lag_days": 90,
   "min_score_coverage": 0.8,
@@ -44,7 +49,7 @@
   "rsi_window": 14,
   "rsi_threshold": 30,
   "min_order_usd": 10,
-  "max_position_weight": 0.30,
+  "max_position_weight": 0.05,
   "cap_from_lines": 5,
   "default_years": 10,
   "strategies": [

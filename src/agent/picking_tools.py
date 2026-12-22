@@ -335,7 +335,7 @@ def get_stock_picking_strategy(ctx: Any) -> dict[str, Any]:
             "channel_years": "regression channel length, 1-5 years (default 3)",
             "monthly_contribution": "USD per month (default 1000)",
             "max_weight_pct": "max weight of one stock in the portfolio at purchase, 5-100% "
-            "(default 30)",
+            "(default 5, from 5 lines)",
             "manual_pool": "any Yahoo tickers (update_stock_picking_pool)",
         },
         "filter_examples": FILTER_EXAMPLES,

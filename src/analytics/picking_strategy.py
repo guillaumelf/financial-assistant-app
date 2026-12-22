@@ -87,6 +87,7 @@ class StrategySettings:
             rule=qh.QualityRule(
                 top_n=int(d.get("top_n", 20)),
                 min_quality_score=float(d.get("min_quality_score", 60)),
+                **{k: float(d[k]) for k in FILTER_KEYS if d.get(k) is not None},
             ),
             rsi_threshold=cfg.rsi_threshold,
             channel_years=round(cfg.channel_days / TRADING_DAYS_PER_YEAR, 2),

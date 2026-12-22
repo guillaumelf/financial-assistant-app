@@ -587,7 +587,7 @@ NATIVE_TOOLS: tuple[ToolSpec, ...] = (
                 "monthly_contribution": {"type": "number", "description": "USD, default 1000"},
                 "max_weight_pct": {
                     "type": "number",
-                    "description": "Max weight of one stock in the portfolio, %, default 30",
+                    "description": "Max weight of one stock in the portfolio, %, default 5",
                 },
             }
         ),

@@ -17,7 +17,7 @@ Every month the investor receives ``monthly_contribution`` USD.
   The signal is read at a close and executed at the next trading day's close. The
   available cash is spread over the stocks signalling that day so as to bring the
   portfolio as close as possible to equal weights (the most underweight first), without
-  taking a line above ``max_position_weight`` of the portfolio value (default 30%) once
+  taking a line above ``max_position_weight`` of the portfolio value (default 5%) once
   the portfolio holds ``cap_from_lines`` lines (default 5; before that, no cap, so the
   first deposits are not left in cash): the cash that cannot be placed waits for the next
   signal. A line grown above the cap by its own rise is kept (no forced sale), just not

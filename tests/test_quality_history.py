@@ -454,6 +454,17 @@ def test_recommendation_labels():
     assert order == sorted(order)
 
 
+def test_default_strategy_reads_the_configured_filters():
+    from src.analytics import picking_strategy as ps
+    from src.analytics import stock_picking as sp
+
+    cfg = sp.load_config()
+    d = ps.StrategySettings.default(cfg)
+    for key in ps.FILTER_KEYS:
+        assert getattr(d.rule, key) == cfg.default_strategy.get(key)
+    assert d.max_weight_pct == round(cfg.max_position_weight * 100, 1)
+
+
 def test_candidates_today_rank_after_valuation_filters():
     from src.analytics import picking_strategy as ps
     from src.analytics import stock_picking as sp
@@ -465,8 +476,9 @@ def test_candidates_today_rank_after_valuation_filters():
         for t, q in (("A", 90.0), ("B", 80.0), ("C", 70.0))
     }
     plan = ps.QualityPlan(histories=hist, names={}, source="x", static_members=list(hist))
-    settings = ps.StrategySettings.default(sp.load_config()).with_changes(
-        top_n=2, max_pe_vs_median=1.0
+    settings = ps.replace(
+        ps.StrategySettings.default(sp.load_config()),
+        rule=qh.QualityRule(top_n=2, max_pe_vs_median=1.0),
     )
     valuation = pd.DataFrame({"pe_vs_median": [1.4, 0.9, 0.7]}, index=["A", "B", "C"])
     day = pd.Timestamp("2026-06-01")
