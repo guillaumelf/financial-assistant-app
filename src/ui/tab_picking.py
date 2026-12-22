@@ -356,8 +356,9 @@ def _strategy_controls(cfg: sp.PickingConfig) -> None:
         100,
         step=5,
         key=K["max_weight_pct"],
-        help="A buy never takes a line above this share of the portfolio; the cash that "
-        "cannot be placed waits for the next signal (earning T-bills). A line that grows "
+        help=f"Once the portfolio holds {cfg.cap_from_lines} stocks, a buy never takes a line "
+        "above this share of the portfolio (no cap before, while it is being built); the cash "
+        "that cannot be placed waits for the next signal (earning T-bills). A line that grows "
         "above it by its own rise is kept, not reinforced.",
     )
     d5.slider(

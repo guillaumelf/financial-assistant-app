@@ -45,6 +45,7 @@
   "rsi_threshold": 30,
   "min_order_usd": 10,
   "max_position_weight": 0.30,
+  "cap_from_lines": 5,
   "default_years": 10,
   "strategies": [
     {"key": "lower_1std", "label": "Quality below -1 std", "std": 1},

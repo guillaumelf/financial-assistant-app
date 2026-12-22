@@ -17,9 +17,11 @@ Every month the investor receives ``monthly_contribution`` USD.
   The signal is read at a close and executed at the next trading day's close. The
   available cash is spread over the stocks signalling that day so as to bring the
   portfolio as close as possible to equal weights (the most underweight first), without
-  taking a line above ``max_position_weight`` of the portfolio value (default 30%): the
-  cash that cannot be placed waits for the next signal. A line grown above the cap by its
-  own rise is kept (no forced sale), just not reinforced.
+  taking a line above ``max_position_weight`` of the portfolio value (default 30%) once
+  the portfolio holds ``cap_from_lines`` lines (default 5; before that, no cap, so the
+  first deposits are not left in cash): the cash that cannot be placed waits for the next
+  signal. A line grown above the cap by its own rise is kept (no forced sale), just not
+  reinforced.
 
   Which stocks may be bought, and when a line is sold, is decided by the caller: by default
   the point-in-time top 20 S&P 100 stocks by Quality Score (>= 60), a line being sold in
@@ -145,7 +147,8 @@ class PickingConfig:
     min_score_coverage: float = 0.8
     share_class_preference: tuple[str, ...] = ()
     cik_predecessors: dict[str, tuple[int, ...]] = field(default_factory=dict)
-    max_position_weight: float = 1.0  # a buy never takes a line above this share
+    max_position_weight: float = 1.0  # a buy never takes a line above this share...
+    cap_from_lines: int = 0  # ...once the portfolio holds at least this many lines
 
     def schedule(self, currency: str) -> FeeSchedule:
         return self.fees.get(currency) or self.fees["EUR"]
@@ -179,6 +182,7 @@ def parse_config(raw: Mapping) -> PickingConfig:
         rsi_threshold=float(raw["rsi_threshold"]),
         min_order_usd=float(raw.get("min_order_usd", 0.0)),
         max_position_weight=float(raw.get("max_position_weight", 1.0)),
+        cap_from_lines=int(raw.get("cap_from_lines", 0)),
         default_years=int(raw.get("default_years", 10)),
         strategies=tuple(
             ActiveStrategy(str(s["key"]), str(s["label"]), float(s["std"]))
@@ -711,20 +715,27 @@ def simulate(
                 if live.any() and book.cash >= cfg.min_order_usd:
                     idx = np.flatnonzero(live)
                     current = book.shares[idx] * prices[t, idx]
-                    # No line above max_position_weight of the portfolio after the buys.
+                    # No line above max_position_weight of the portfolio after the buys,
+                    # once it holds cap_from_lines lines (no cap while it is being built).
                     held = book.shares * np.nan_to_num(prices[t])
                     total = float(held.sum()) + book.cash
-                    caps = np.clip(cfg.max_position_weight * total - current, 0.0, None)
+                    caps = (
+                        np.clip(cfg.max_position_weight * total - current, 0.0, None)
+                        if int((book.shares > 1e-12).sum()) >= cfg.cap_from_lines
+                        else None
+                    )
                     alloc = water_fill(current, book.cash, caps)
                     keep = alloc >= cfg.min_order_usd
                     if keep.any() and (~keep).any():  # small slices go to the others
                         alloc = np.where(keep, alloc, 0.0)
-                        extra = water_fill(
-                            current + alloc,
-                            book.cash - alloc.sum(),
-                            np.where(keep, caps - alloc, 0.0),
-                        )
-                        alloc += extra
+                        if caps is None:
+                            alloc *= book.cash / alloc.sum()
+                        else:
+                            alloc += water_fill(
+                                current + alloc,
+                                book.cash - alloc.sum(),
+                                np.where(keep, caps - alloc, 0.0),
+                            )
                     if keep.any():
                         for i, amount in zip(idx, alloc, strict=True):
                             if amount <= 0:

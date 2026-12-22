@@ -235,7 +235,7 @@ def test_active_waits_in_cash_then_spends_everything_on_the_signal(result):
 
 
 def test_a_buy_never_takes_a_line_above_the_max_weight():
-    cfg = dataclasses.replace(CFG, channel_days=200, max_position_weight=0.3)
+    cfg = dataclasses.replace(CFG, channel_days=200, max_position_weight=0.3, cap_from_lines=0)
     close = dip_then_rebound()
     res = sp.simulate(synthetic_market(close), cfg, close.index[0], close.index[-1])
     lower1 = res.strategies["lower_1std"]
@@ -243,6 +243,14 @@ def test_a_buy_never_takes_a_line_above_the_max_weight():
     bought, cash_after = first["amount_usd"], lower1.cash.loc[first["date"]]
     assert bought / (bought + cash_after) == pytest.approx(0.3, rel=0.01)  # capped at 30%
     assert cash_after > 0  # the rest waits for the next signal
+
+
+def test_no_cap_while_the_portfolio_has_few_lines():
+    cfg = dataclasses.replace(CFG, channel_days=200, max_position_weight=0.3, cap_from_lines=5)
+    close = dip_then_rebound()
+    res = sp.simulate(synthetic_market(close), cfg, close.index[0], close.index[-1])
+    first = res.strategies["lower_1std"].trades.iloc[0]
+    assert res.strategies["lower_1std"].cash.loc[first["date"]] == pytest.approx(0, abs=1e-9)
 
 
 def test_minus_2_std_is_pickier(result):
