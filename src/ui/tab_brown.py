@@ -14,10 +14,10 @@ from src.data.yf_client import TICKER_ERRORS
 from src.ui.tab_quadrants import QUADRANT_ICONS
 
 METRIC_COLUMNS = {
-    "cagr_pct": st.column_config.NumberColumn("CAGR", format="%.0f%%"),
-    "volatility_pct": st.column_config.NumberColumn("Volatility", format="%.0f%%"),
+    "cagr_pct": st.column_config.NumberColumn("CAGR", format="%.1f%%"),
+    "volatility_pct": st.column_config.NumberColumn("Volatility", format="%.1f%%"),
     "sharpe": st.column_config.NumberColumn("Sharpe", format="%.2f"),
-    "max_drawdown_pct": st.column_config.NumberColumn("Max drawdown", format="%.0f%%"),
+    "max_drawdown_pct": st.column_config.NumberColumn("Max drawdown", format="%.1f%%"),
     "calmar": st.column_config.NumberColumn("Calmar", format="%.2f"),
     "total_return_pct": st.column_config.NumberColumn("Total return", format="%.0f%%"),
     "costs_usd": st.column_config.NumberColumn("Trading costs paid", format="dollar"),
@@ -71,8 +71,8 @@ def _render_recommendation(result: b.BrownResult) -> None:
         with left:
             st.markdown(f"### {QUADRANT_ICONS[quadrant]} Today: **{quadrant.value}**")
             c1, c2 = st.columns(2)
-            c1.metric("Growth axis", f"{daily[X_COL]:+.0f}%")
-            c2.metric("Inflation axis", f"{daily[Y_COL]:+.0f}%")
+            c1.metric("Growth axis", f"{daily[X_COL]:+.1f}%")
+            c2.metric("Inflation axis", f"{daily[Y_COL]:+.1f}%")
             st.caption(f"Regime as of {today:%d %b %Y} (Tab 3 method, United States).")
             avoided = result.cfg.quadrants[quadrant].avoid
             if avoided:
@@ -106,12 +106,12 @@ def _render_scorecard(result: b.BrownResult) -> None:
     win, spx = refs.loc["Enhanced Brown (winner)"], refs.loc["S&P 500 (buy & hold)"]
     c1, c2, c3, c4 = st.columns(4)
     c1.metric(
-        "CAGR", f"{win['cagr_pct']:.0f}%", f"{win['cagr_pct'] - spx['cagr_pct']:+.0f} pp vs S&P 500"
+        "CAGR", f"{win['cagr_pct']:.1f}%", f"{win['cagr_pct'] - spx['cagr_pct']:+.1f} pp vs S&P 500"
     )
     c2.metric(
         "Max drawdown",
-        f"{win['max_drawdown_pct']:.0f}%",
-        f"{win['max_drawdown_pct'] - spx['max_drawdown_pct']:+.0f} pp vs S&P 500",
+        f"{win['max_drawdown_pct']:.1f}%",
+        f"{win['max_drawdown_pct'] - spx['max_drawdown_pct']:+.1f} pp vs S&P 500",
     )
     c3.metric("Calmar", f"{win['calmar']:.2f}", f"{win['calmar'] - spx['calmar']:+.2f} vs S&P 500")
     c4.metric("Sharpe", f"{win['sharpe']:.2f}", f"{win['sharpe'] - spx['sharpe']:+.2f} vs S&P 500")

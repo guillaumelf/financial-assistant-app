@@ -87,7 +87,7 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
             legendgroup=name,
             showlegend=False,
             line={"color": color, "width": DRAWDOWN_WIDTH},
-            hovertemplate=f"{name}: %{{y:.0f}}%<extra></extra>",
+            hovertemplate=f"{name}: %{{y:.1f}}%<extra></extra>",
             row=2,
             col=1,
         )
@@ -159,7 +159,7 @@ def plot_strategy_cloud(result: b.BrownResult) -> go.Figure:
             },
             customdata=np.column_stack([part["rank"], part["strategy"], part["calmar"]]),
             hovertemplate=(
-                "#%{customdata[0]} · %{customdata[1]}<br>CAGR %{y:.0f}% · Max DD %{x:.0f}%"
+                "#%{customdata[0]} · %{customdata[1]}<br>CAGR %{y:.1f}% · Max DD %{x:.1f}%"
                 "<br>Calmar %{customdata[2]:.2f}<extra></extra>"
             ),
         )
@@ -185,7 +185,7 @@ def plot_strategy_cloud(result: b.BrownResult) -> go.Figure:
                 "color": color,
                 "line": {"color": t.TEXT_PRIMARY, "width": 1},
             },
-            hovertemplate=f"{name}<br>CAGR %{{y:.0f}}% · Max DD %{{x:.0f}}%<extra></extra>",
+            hovertemplate=f"{name}<br>CAGR %{{y:.1f}}% · Max DD %{{x:.1f}}%<extra></extra>",
         )
     t.base_layout(fig, "All simulated strategies: return vs worst drawdown", height=560)
     fig.update_layout(hovermode="closest")
