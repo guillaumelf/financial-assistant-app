@@ -424,6 +424,15 @@ def test_point_in_time_pe_vs_median_and_valuation_gate():
     assert not sell.any().any()
     buy_free, _ = qh.eligibility(cal, {"A": hist_ok}, members, qh.QualityRule(top_n=1), gate)
     assert buy_free["A"].all()
+    # filters come before the ranking: a cheaper, lower-ranked stock takes the free seat
+    hist_b = qh.history_frame(
+        [(pd.Timestamp("2017-03-01"), pd.Timestamp("2016-12-31"), {"quality_score": 70.0})], "x"
+    )
+    both = pd.DataFrame(True, index=cal, columns=["A", "B"])
+    gate_ab = gate.assign(B=0.8)
+    buy, _ = qh.eligibility(cal, {"A": hist_ok, "B": hist_b}, both, rule, gate_ab)
+    assert buy.loc["2017-07-14"].tolist() == [True, False]  # A cheap enough: A is the top 1
+    assert buy.loc["2017-07-17"].tolist() == [False, True]  # A too expensive: B moves up
 
 
 def test_recommendation_labels():
@@ -443,3 +452,24 @@ def test_recommendation_labels():
     assert rec({**row, "pe_vs_median": 0.9, "peg": np.nan}, cheap).startswith(ps.REC_NO_DATA)
     order = [ps.recommendation_rank(x) for x in (ps.REC_BUY, ps.REC_WAIT, ps.REC_EXPENSIVE)]
     assert order == sorted(order)
+
+
+def test_candidates_today_rank_after_valuation_filters():
+    from src.analytics import picking_strategy as ps
+    from src.analytics import stock_picking as sp
+
+    hist = {
+        t: qh.history_frame(
+            [(pd.Timestamp("2026-03-01"), pd.Timestamp("2025-12-31"), {"quality_score": q})], "x"
+        )
+        for t, q in (("A", 90.0), ("B", 80.0), ("C", 70.0))
+    }
+    plan = ps.QualityPlan(histories=hist, names={}, source="x", static_members=list(hist))
+    settings = ps.StrategySettings.default(sp.load_config()).with_changes(
+        top_n=2, max_pe_vs_median=1.0
+    )
+    valuation = pd.DataFrame({"pe_vs_median": [1.4, 0.9, 0.7]}, index=["A", "B", "C"])
+    day = pd.Timestamp("2026-06-01")
+    top = ps.candidates_today(plan, settings, day, valuation)
+    assert sorted(top.index[top["candidate"]]) == ["B", "C"]  # A too expensive, C moves up
+    assert not ps.candidates_today(plan, settings, day)["candidate"].any()  # no valuation

@@ -515,9 +515,9 @@ class QualityRule:
     min_net_margin: float | None = None
     min_fcf_margin: float | None = None
     max_net_debt_ebitda: float | None = None
-    # Valuation gates, applied to the top N (a stock too expensive is not bought). Only the
-    # P/E vs its 5-year median has a point-in-time history; forward P/E and PEG rest on
-    # today's analyst estimates (recommendations only).
+    # Valuation filters, applied like the others before ranking the top N. Only the P/E vs
+    # its 5-year median has a point-in-time history; forward P/E and PEG rest on today's
+    # analyst estimates (recommendations only).
     max_pe_vs_median: float | None = None
     max_forward_pe: float | None = None
     max_peg: float | None = None
@@ -628,9 +628,9 @@ def eligibility(
     """Daily ``(buyable, sell)`` boolean frames over ``calendar``.
 
     ``buyable``: the stock is a universe member (``members``) admitted by ``rule`` and among
-    the ``top_n`` of those by Quality Score, then ROIC, with the data known that day; with
-    ``rule.max_pe_vs_median`` and a daily ``pe_ratio`` (P/E / 5-year median), it must also
-    not be more expensive than that (unknown ratio = not bought).
+    the ``top_n`` of those by Quality Score, then ROIC, with the data known that day. With
+    ``rule.max_pe_vs_median`` and a daily ``pe_ratio`` (P/E / 5-year median), only stocks not
+    more expensive than that are admitted (unknown ratio = not admitted), before ranking.
     ``sell``: its known Quality Score is below ``rule.min_quality_score``."""
     tickers = list(histories)
     m = metrics_on_calendar(histories, calendar)
@@ -650,6 +650,10 @@ def eligibility(
         v = m[key].to_numpy()
         with np.errstate(invalid="ignore"):
             admitted &= np.isfinite(v) & ((v <= bound) if upper else (v >= bound))
+    if rule.max_pe_vs_median is not None and pe_ratio is not None:
+        ratio = pe_ratio.reindex(index=calendar, columns=tickers).to_numpy(dtype=float)
+        with np.errstate(invalid="ignore"):
+            admitted &= np.isfinite(ratio) & (ratio <= rule.max_pe_vs_median)
     admitted &= members.reindex(index=calendar, columns=tickers).fillna(False).to_numpy(bool)
     roic = np.clip(np.nan_to_num(m["roic_pct"].to_numpy(), nan=-999.0), -999.0, 999.0)
     key = np.where(admitted, np.nan_to_num(score) * 1e4 + roic, -np.inf)
@@ -660,10 +664,6 @@ def eligibility(
         rows = np.arange(len(calendar))[:, None]
         buy[rows, top] = True
         buy &= admitted
-    if rule.max_pe_vs_median is not None and pe_ratio is not None:
-        ratio = pe_ratio.reindex(index=calendar, columns=tickers).to_numpy(dtype=float)
-        with np.errstate(invalid="ignore"):
-            buy &= np.isfinite(ratio) & (ratio <= rule.max_pe_vs_median)
     with np.errstate(invalid="ignore"):
         sell = np.isfinite(score) & (score < rule.min_quality_score)
     return (

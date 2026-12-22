@@ -561,7 +561,23 @@ def _render_today(
     settings: ps.StrategySettings, plan: ps.QualityPlan, edgar: bool, cfg: sp.PickingConfig
 ) -> None:
     day = _calendar()[-1]
+    run_cfg = settings.apply(cfg)
     table = ps.candidates_today(plan, settings, day)
+    valuation = None
+    if ps.has_valuation_filter(settings.rule) and not table.empty:
+        # The valuation filters come before the top N: value every quality-admitted stock.
+        quality_ok = [
+            t
+            for t, ok in zip(
+                table.index,
+                [settings.rule.admits(m) for m in table.to_dict(orient="records")],
+                strict=True,
+            )
+            if ok
+        ]
+        with st.spinner("Valuing the quality stocks..."):
+            valuation = _valuation(settings, edgar, tuple(quality_ok))
+        table = ps.candidates_today(plan, settings, day, valuation)
     if settings.mode == "quality_top":
         st.markdown(
             f"**Recommendations today** — the top {settings.rule.top_n} "
@@ -575,11 +591,13 @@ def _render_today(
         st.info("No stock passes the quality criteria today.")
         return
     tickers = tuple(table.index)
-    run_cfg = settings.apply(cfg)
     with st.spinner("Today's prices and valuations..."):
         status = _today_status(tuple((t, plan.names.get(t, t)) for t in tickers), run_cfg)
-        valuation = _valuation(settings, edgar, tickers)
-    table = table.join(status[["channel_z", "rsi"]], how="left").join(valuation, how="left")
+        if valuation is None:
+            valuation = _valuation(settings, edgar, tickers)
+    table = table.join(status[["channel_z", "rsi"]], how="left").join(
+        valuation.reindex(tickers), how="left"
+    )
     bands = [s.std for s in run_cfg.strategies]
     table["recommendation"] = [
         ps.recommendation(row, settings.rule, bands, settings.rsi_threshold)
@@ -593,6 +611,8 @@ def _render_today(
         width="stretch",
     )
     st.caption(
+        "Filters (quality, entry and valuation) are applied before ranking the top "
+        f"{settings.rule.top_n}. "
         "🟢 = the stock meets every criterion today: quality, valuation filters, price at or "
         f"below a lower band of its {settings.channel_years:g}-year regression channel and RSI "
         f"back above {settings.rsi_threshold:g} (🟠 = still falling, wait). P/E vs 5y median: "

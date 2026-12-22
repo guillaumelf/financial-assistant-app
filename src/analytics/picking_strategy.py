@@ -509,11 +509,31 @@ def backtest_valuation_note(plan: QualityPlan, settings: StrategySettings) -> st
     )
 
 
+def passes_valuation(rule: qh.QualityRule, values: Mapping[str, Any] | None) -> bool:
+    """True when every valuation filter set in ``rule`` is met (unknown figure = not met)."""
+    for key, column in VALUATION_COLUMNS.items():
+        bound = getattr(rule, key)
+        if bound is None:
+            continue
+        value = None if values is None else values.get(column)
+        if value is None or not np.isfinite(value) or value > bound:
+            return False
+    return True
+
+
+def has_valuation_filter(rule: qh.QualityRule) -> bool:
+    return any(getattr(rule, k) is not None for k in VALUATION_KEYS)
+
+
 def candidates_today(
-    plan: QualityPlan, settings: StrategySettings, day: pd.Timestamp
+    plan: QualityPlan,
+    settings: StrategySettings,
+    day: pd.Timestamp,
+    valuation: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Universe members on ``day`` with their latest known metrics, ranked as the strategy
-    ranks them; ``candidate`` marks the top N admitted by the rule."""
+    ranks them; ``candidate`` marks the top N admitted by the rule, valuation filters
+    included (``valuation``: :func:`valuation_today` rows; required when one is set)."""
     members = plan.universe_on(day) if settings.mode == "quality_top" else list(plan.histories)
     rows = []
     for ticker in members:
@@ -526,7 +546,16 @@ def candidates_today(
                 "name": plan.names.get(ticker, ticker),
                 **{k: m.get(k) for k in qh.METRIC_KEYS},
                 "fiscal_year_end": m.get("fiscal_year_end"),
-                "admitted": settings.rule.admits(m),
+                "admitted": settings.rule.admits(m)
+                and (
+                    not has_valuation_filter(settings.rule)
+                    or passes_valuation(
+                        settings.rule,
+                        None
+                        if valuation is None or ticker not in valuation.index
+                        else valuation.loc[ticker].to_dict(),
+                    )
+                ),
             }
         )
     if not rows:

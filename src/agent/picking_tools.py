@@ -325,6 +325,7 @@ def get_stock_picking_strategy(ctx: Any) -> dict[str, Any]:
             "valuation_filters": {
                 "max_pe_vs_median": "trailing P/E / its 5-year median, e.g. 1.0 (also in the "
                 "backtest)",
+                "note": "all filters apply before ranking the top N",
                 "max_forward_pe": "e.g. 25 (today's recommendations only: no history)",
                 "max_peg": "e.g. 2 (today's recommendations only: no history)",
             },
