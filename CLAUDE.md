@@ -10,7 +10,7 @@ The application consists of four core analytical views and an interactive, tool-
 1. **Quality Stock Screener** (Fundamental scoring, interactive filtering, and fundamental health charts).
 2. **Valuation & Market Timing Screener** (Opportunity Score table and multi-period Linear Regression Channel plots).
 3. **Macro Economic Quadrants** (Charles Gave & Didier Darcet 4-quadrant framework using Yahoo Finance market ratios across selectable regions).
-4. **Enhanced Brown Portfolio** (quadrant-driven ETF allocation: a grid of weightings simulated since ~2013, compared with the S&P 500; the best Calmar ratio gives today's recommended allocation).
+4. **Enhanced Brown Portfolio** (quadrant-driven ETF allocation: thousands of weightings and rebalancing rules simulated since ~2013 after costs and French flat tax, compared with the S&P 500; the best Calmar ratio gives today's recommended allocation).
 4. **Sidebar AI Agent** (OpenRouter cloud models by default with automatic fallback to local Ollama, dynamic model selection, tool calling to query live ticker/macro data, web research through an MCP web-search server, and context-aware interpretation of current screeners).
 
 ---
@@ -159,10 +159,10 @@ Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each)
   - Inflationary boom → priority Gold / S&P 500 mix (+ energy, a little cash), no long bonds.
   - Inflationary bust → priority World Energy / T-bills mix (+ gold), no long bonds, no Nasdaq x2.
   - Deflationary bust → priority long bonds (+ cash, a little S&P 500), no gold, no Nasdaq x2, no energy.
-- **Strategy grid:** per quadrant, priority share in {40, 55, 70, 85}% and, for two-asset priorities, first-asset share in {30, 50, 70}%; the remainder sleeve has fixed relative weights. Quadrants never observed in the window keep the middle grid value (identical paths are not duplicated).
-- **Backtest:** the quadrant read at month-end *t* sets the weights held during month *t+1*; monthly rebalancing with 0.1% cost on turnover; total returns from adjusted closes; vectorised over all strategies.
-- **Selection:** winner = max **Calmar** (CAGR / |max drawdown|), in-sample (the UI states it overstates future returns). References: S&P 500 buy & hold and classic Brown 25x4 rebalanced monthly.
-- **UI:** today's quadrant + recommended allocation (winner weights for the latest daily quadrant, assets to avoid, month-end rebalancing note), scorecard vs S&P 500, value/drawdown/regime-strip chart, strategy cloud (CAGR vs max drawdown, coloured by Calmar), winner weights by quadrant, top-20 table.
+- **Strategy grid:** each quadrant has a priority sleeve and a remainder sleeve (fixed relative weights). Two weighting types: *fixed* (priority share per quadrant in {40, 55, 70, 85}%) and *dynamic* (the share grows from a minimum {30, 45}% near the axes to a maximum {70, 85}% deep in the quadrant's corner, corner intensity = `tanh(|X|/s)·tanh(|Y|/s)`, s in {10, 20, 30}%). Both are crossed with the two-asset priority splits ({30, 50, 70}% first asset) and the rebalancing rule (every month, every 3 months at calendar quarter-ends, once a year in December, on quadrant change). Quadrants never observed in the window keep the middle grid value (identical paths are not duplicated).
+- **Backtest (French CTO):** the regime read at month-end *t* sets the targets for month *t+1*; trades only on the rule's rebalancing dates, paying a cost on every traded amount (UI slider, default 0.5%: brokerage + FX + spread). French flat tax (UI slider, default 31.4%) on distributions when paid (total-return minus price-only closes) and on realised gains (average cost basis, losses carried forward). Values are liquidation values (tax on unrealised gains deducted) for strategies and references alike; vectorised over all strategies.
+- **Selection:** winner = max **Calmar** (CAGR / |max drawdown|), in-sample (the UI states it overstates future returns). References: S&P 500 bought once and held, classic Brown 25x4 rebalanced once a year.
+- **UI:** tax and cost sliders; today's quadrant + target allocation (winner weights for the latest daily quadrant and coordinates, assets to avoid, winning rule and next trade date), scorecard vs S&P 500 (incl. costs and taxes paid), value/drawdown/regime-strip chart, best strategy per weighting type x rebalancing rule, winner weights by quadrant (dynamic: near the axes vs in the corner), strategy cloud (CAGR vs max drawdown, coloured by Calmar, shape = weighting type).
 
 ### 5. Sidebar — Interactive AI Agent with Tool Calling (`sidebar.py`, `ollama_client.py`, `openrouter_client.py`, `tools.py`)
 Build a persistent assistant in `st.sidebar`:

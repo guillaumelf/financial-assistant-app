@@ -1,10 +1,19 @@
 {
-  "_comment": "Enhanced Brown Portfolio: quadrant-driven ETF allocation (Gave-Darcet regime of Tab 3). Each quadrant has a 'priority' sleeve (one asset, or a two-asset mix whose first-asset share varies over 'mix_options') taking 'priority_shares' of the portfolio; the rest goes to the 'remainder' sleeve with fixed relative weights. Assets listed in 'avoid' must never be held in that quadrant, and gold and long bonds are never held together. Every combination of priority share (per quadrant) and mix option is simulated; the winner (max Calmar) gives the recommended allocation.",
+  "_comment": "Enhanced Brown Portfolio: quadrant-driven ETF allocation (Gave-Darcet regime of Tab 3). Each quadrant has a 'priority' sleeve (one asset, or a two-asset mix whose first-asset share varies over 'mix_options') taking 'priority_shares' of the portfolio; the rest goes to the 'remainder' sleeve with fixed relative weights. Assets listed in 'avoid' must never be held in that quadrant, and gold and long bonds are never held together. Every combination of priority share (per quadrant, or coordinate-driven: see 'dynamic'), mix option and rebalancing rule is simulated after trading costs ('cost_rate' of the traded amount) and French flat tax ('tax_rate' on distributions and realised gains, values shown as if liquidated); the winner (max Calmar) gives the recommended allocation.",
   "region": "United States",
   "benchmark": "SPY",
   "initial_capital": 10000,
-  "cost_rate": 0.001,
+  "cost_rate": 0.005,
+  "tax_rate": 0.314,
+  "rebalancing": ["monthly", "quarterly", "yearly", "on_change"],
+  "classic_brown_rebalancing": "yearly",
   "priority_shares": [0.4, 0.55, 0.7, 0.85],
+  "dynamic": {
+    "_comment": "Coordinate-driven weighting: the priority share moves from min_share (point near an axis) to max_share (deep in the quadrant's corner). Corner intensity = tanh(|X| / scale) * tanh(|Y| / scale), X and Y being Tab 3's % deviations from the 7-year moving average.",
+    "min_shares": [0.3, 0.45],
+    "max_shares": [0.7, 0.85],
+    "scales_pct": [10, 20, 30]
+  },
   "assets": {
     "NDX2X": {"ticker": "QLD", "label": "Nasdaq-100 x2 (QLD)"},
     "SPX": {"ticker": "SPY", "label": "S&P 500 (SPY)"},

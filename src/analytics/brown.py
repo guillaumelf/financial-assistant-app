@@ -11,13 +11,24 @@ favoured by the current macro quadrant (Tab 3's regime, point-in-time) and, abov
 * Deflationary bust    -> priority long bonds (+ cash), no gold.
 * Gold and long bonds are never held at the same time.
 
-Each quadrant's weights are parameterised (priority share, two-asset mix ratio); every
-combination is simulated with monthly rebalancing and the winner (max Calmar ratio:
-CAGR / |max drawdown|) gives today's recommended allocation. The selection is in-sample:
-the winner's past performance overstates what to expect going forward.
+Each quadrant has a *priority* sleeve and a *remainder* sleeve (fixed relative weights);
+the strategies differ by:
 
-Timing: the quadrant read at a month-end close sets the weights held during the next
-month (no look-ahead). Rebalancing costs ``cost_rate`` of the traded amount.
+* weighting: **fixed** priority share per quadrant, or **dynamic** — the share grows from a
+  minimum near the axes to a maximum deep in the quadrant's corner (from the X/Y coordinates);
+* the split of two-asset priorities (gold/S&P 500, energy/T-bills);
+* the rebalancing rule: every month, every 3 months, once a year or on quadrant change.
+
+Realistic frictions for a French taxable account (CTO): ``cost_rate`` of every traded amount,
+and the flat tax ``tax_rate`` on ETF distributions (when paid) and on realised capital gains
+(net of carried-forward losses). Values are *liquidation values*: what is left after selling
+everything and paying the tax on unrealised gains — so buy & hold and active strategies
+compare fairly. The winner (max Calmar ratio: CAGR / |max drawdown|) gives today's
+recommended allocation. The selection is in-sample: its past performance overstates what to
+expect going forward.
+
+Timing: the regime read at a month-end close sets the targets held during the next month
+(no look-ahead); trades only happen on the strategy's rebalancing dates.
 """
 
 from __future__ import annotations
@@ -26,6 +37,7 @@ import itertools
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +57,7 @@ from src.data.yf_client import download_closes
 
 BROWN_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "brown_portfolio.json"
 MONTHS_PER_YEAR = 12
+BENCHMARK_COL = "BENCHMARK"
 QUADRANTS: tuple[Quadrant, ...] = tuple(Quadrant)
 SHORT_NAMES = {
     Quadrant.DISINFLATIONARY_BOOM: "D-Boom",
@@ -58,8 +71,33 @@ class BrownConfigError(ValueError):
     """Invalid ``brown_portfolio.json`` (weights, exclusions, unknown assets)."""
 
 
+class Rebalance(StrEnum):
+    MONTHLY = "monthly"
+    QUARTERLY = "quarterly"
+    YEARLY = "yearly"
+    ON_CHANGE = "on_change"
+
+    @property
+    def label(self) -> str:
+        return {
+            "monthly": "Every month",
+            "quarterly": "Every 3 months",
+            "yearly": "Once a year",
+            "on_change": "On quadrant change",
+        }[self.value]
+
+
+class Weighting(StrEnum):
+    FIXED = "fixed"
+    DYNAMIC = "dynamic"
+
+    @property
+    def label(self) -> str:
+        return {"fixed": "Fixed per quadrant", "dynamic": "Driven by coordinates"}[self.value]
+
+
 # ---------------------------------------------------------------------------
-# Configuration & strategy grid
+# Configuration
 # ---------------------------------------------------------------------------
 
 
@@ -84,18 +122,42 @@ class QuadrantTemplate:
             out[asset] = out.get(asset, 0.0) + rest * share
         return out
 
+    def poles(self, mix: float, keys: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+        """``(P, R)`` with ``weights = share * P + (1 - share) * R`` (linear in the share)."""
+        keys = list(keys)
+        p, r = np.zeros(len(keys)), np.zeros(len(keys))
+        if len(self.priority) == 1:
+            p[keys.index(self.priority[0])] = 1.0
+        else:
+            p[keys.index(self.priority[0])] = mix
+            p[keys.index(self.priority[1])] = 1.0 - mix
+        for asset, share in self.remainder.items():
+            r[keys.index(asset)] += share
+        return p, r
+
+
+@dataclass(frozen=True)
+class DynamicConfig:
+    min_shares: tuple[float, ...]
+    max_shares: tuple[float, ...]
+    scales_pct: tuple[float, ...]
+
 
 @dataclass(frozen=True)
 class BrownConfig:
     region: str
     benchmark: str
     initial_capital: float
-    cost_rate: float
+    cost_rate: float  # share of every traded amount (brokerage + FX + spread)
+    tax_rate: float  # French flat tax (PFU) on distributions and realised gains
     priority_shares: tuple[float, ...]
     assets: dict[str, str]  # asset key -> Yahoo ticker
     labels: dict[str, str]
     quadrants: dict[Quadrant, QuadrantTemplate]
     classic_brown: dict[str, float]
+    rebalancing: tuple[Rebalance, ...] = (Rebalance.MONTHLY,)
+    classic_rebalancing: Rebalance = Rebalance.YEARLY
+    dynamic: DynamicConfig | None = None
     mutually_exclusive: tuple[tuple[str, str], ...] = (("GOLD", "LONG_BONDS"),)
 
     @property
@@ -121,16 +183,35 @@ def parse_brown_config(raw: Mapping) -> BrownConfig:
         templates[quadrant] = QuadrantTemplate(
             priority, remainder, tuple(spec.get("avoid", [])), mix
         )
+    try:
+        rebalancing = tuple(Rebalance(r) for r in raw.get("rebalancing", ["monthly"]))
+        classic_rebalancing = Rebalance(raw.get("classic_brown_rebalancing", "yearly"))
+    except ValueError as exc:
+        raise BrownConfigError(f"rebalancing: {exc}") from exc
+    dyn = raw.get("dynamic")
+    dynamic = (
+        DynamicConfig(
+            tuple(float(s) for s in dyn["min_shares"]),
+            tuple(float(s) for s in dyn["max_shares"]),
+            tuple(float(s) for s in dyn["scales_pct"]),
+        )
+        if dyn
+        else None
+    )
     cfg = BrownConfig(
         region=str(raw["region"]),
         benchmark=str(raw["benchmark"]),
         initial_capital=float(raw["initial_capital"]),
         cost_rate=float(raw["cost_rate"]),
+        tax_rate=float(raw.get("tax_rate", 0.0)),
         priority_shares=tuple(float(s) for s in raw["priority_shares"]),
         assets=assets,
         labels=labels,
         quadrants=templates,
         classic_brown={k: float(v) for k, v in raw["classic_brown"].items()},
+        rebalancing=rebalancing,
+        classic_rebalancing=classic_rebalancing,
+        dynamic=dynamic,
         mutually_exclusive=tuple(tuple(pair) for pair in raw.get("mutually_exclusive", [])),
     )
     validate_config(cfg)
@@ -157,38 +238,95 @@ def validate_config(cfg: BrownConfig) -> None:
         for a, b in cfg.mutually_exclusive:
             if a in used and b in used:
                 raise BrownConfigError(f"{quadrant.value}: {a} and {b} cannot be held together")
-        if not all(0 < s <= 1 for s in cfg.priority_shares):
-            raise BrownConfigError("priority_shares must be in (0, 1]")
         if not all(0 <= m <= 1 for m in tpl.mix_options):
             raise BrownConfigError(f"{quadrant.value}: mix_options must be in [0, 1]")
+    if not all(0 < s < 1 for s in cfg.priority_shares):
+        raise BrownConfigError("priority_shares must be in (0, 1): never 100% in one sleeve")
+    if not (0 <= cfg.cost_rate < 1 and 0 <= cfg.tax_rate < 1):
+        raise BrownConfigError("cost_rate and tax_rate must be in [0, 1)")
+    if not cfg.rebalancing:
+        raise BrownConfigError("rebalancing: at least one rule is needed")
+    dyn = cfg.dynamic
+    if dyn is not None:
+        shares = (*dyn.min_shares, *dyn.max_shares)
+        if not all(0 < s < 1 for s in shares):
+            raise BrownConfigError("dynamic shares must be in (0, 1)")
+        if not any(lo < hi for lo in dyn.min_shares for hi in dyn.max_shares):
+            raise BrownConfigError("dynamic: need at least one min_share below a max_share")
+        if not all(s > 0 for s in dyn.scales_pct):
+            raise BrownConfigError("dynamic: scales_pct must be positive")
+
+
+# ---------------------------------------------------------------------------
+# Strategies
+# ---------------------------------------------------------------------------
+
+
+def corner_intensity(x: np.ndarray, y: np.ndarray, scale_pct: float) -> np.ndarray:
+    """0 on an axis, -> 1 deep in a quadrant's corner: ``tanh(|x|/s) * tanh(|y|/s)``."""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    return np.tanh(np.abs(x) / scale_pct) * np.tanh(np.abs(y) / scale_pct)
 
 
 @dataclass(frozen=True)
 class StrategySpec:
-    """One grid point: (priority share, mix) per quadrant."""
+    """One grid point. ``mix`` (per quadrant) splits two-asset priority sleeves."""
 
-    priority: tuple[float, ...]  # per quadrant, in ``QUADRANTS`` order
     mix: tuple[float, ...]
+    rebalance: Rebalance = Rebalance.MONTHLY
+    weighting: Weighting = Weighting.FIXED
+    priority: tuple[float, ...] = ()  # FIXED: priority share per quadrant
+    share_range: tuple[float, float] = (0.0, 0.0)  # DYNAMIC: share near axes -> in corners
+    scale_pct: float = 0.0  # DYNAMIC: axis distance giving tanh(1) = 76% of the move
+
+    def poles(self, cfg: BrownConfig) -> tuple[np.ndarray, np.ndarray]:
+        """``(P, R)`` arrays of shape ``(Q, A)`` (priority / remainder sleeve weights)."""
+        pairs = [
+            cfg.quadrants[q].poles(self.mix[qi], cfg.asset_keys) for qi, q in enumerate(QUADRANTS)
+        ]
+        return np.stack([p for p, _ in pairs]), np.stack([r for _, r in pairs])
+
+    def priority_share(self, q_idx: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        if self.weighting is Weighting.FIXED:
+            return np.asarray(self.priority, dtype=float)[q_idx]
+        lo, hi = self.share_range
+        return lo + (hi - lo) * corner_intensity(x, y, self.scale_pct)
+
+    def targets(
+        self, cfg: BrownConfig, q_idx: np.ndarray, x: np.ndarray, y: np.ndarray
+    ) -> np.ndarray:
+        """``(T, A)`` target weights for each month's quadrant and coordinates."""
+        p, r = self.poles(cfg)
+        share = self.priority_share(q_idx, x, y)[:, None]
+        return share * p[q_idx] + (1.0 - share) * r[q_idx]
+
+    def quadrant_weights(self, cfg: BrownConfig, shares: Sequence[float]) -> np.ndarray:
+        """``(Q, A)`` weights for one priority share per quadrant."""
+        p, r = self.poles(cfg)
+        s = np.asarray(shares, dtype=float)[:, None]
+        return s * p + (1.0 - s) * r
 
     def weights(self, cfg: BrownConfig) -> np.ndarray:
-        """Weight matrix ``(quadrant, asset)`` in ``QUADRANTS`` x ``cfg.asset_keys`` order."""
-        keys = cfg.asset_keys
-        out = np.zeros((len(QUADRANTS), len(keys)))
-        for qi, quadrant in enumerate(QUADRANTS):
-            for asset, w in (
-                cfg.quadrants[quadrant].weights(self.priority[qi], self.mix[qi]).items()
-            ):
-                out[qi, keys.index(asset)] = w
-        return out
+        """``(Q, A)`` weights of a FIXED strategy (DYNAMIC: weights deep in the corners)."""
+        if self.weighting is Weighting.FIXED:
+            return self.quadrant_weights(cfg, self.priority)
+        return self.quadrant_weights(cfg, [self.share_range[1]] * len(QUADRANTS))
 
     def label(self) -> str:
-        parts = []
-        for qi, quadrant in enumerate(QUADRANTS):
-            text = f"{SHORT_NAMES[quadrant]} {self.priority[qi]:.0%}"
-            if self.mix[qi] != 1.0:
-                text += f" ({self.mix[qi]:.0%}/{1 - self.mix[qi]:.0%})"
-            parts.append(text)
-        return " | ".join(parts)
+        mixes = [
+            f"{SHORT_NAMES[q]} {self.mix[qi]:.0%}/{1 - self.mix[qi]:.0%}"
+            for qi, q in enumerate(QUADRANTS)
+            if self.mix[qi] != 1.0
+        ]
+        if self.weighting is Weighting.FIXED:
+            head = " | ".join(
+                f"{SHORT_NAMES[q]} {self.priority[qi]:.0%}" for qi, q in enumerate(QUADRANTS)
+            )
+        else:
+            lo, hi = self.share_range
+            head = f"Dynamic {lo:.0%}→{hi:.0%} (scale {self.scale_pct:g}%)"
+        mix_text = f" · mix {', '.join(mixes)}" if mixes else ""
+        return f"{head}{mix_text} · {self.rebalance.label.lower()}"
 
 
 def default_spec_values(cfg: BrownConfig) -> tuple[tuple[float, ...], tuple[float, ...]]:
@@ -207,25 +345,59 @@ def restrict_to_observed(
     """Drop grid points that only differ in quadrants never observed (identical paths):
     those quadrants keep the middle grid value."""
     d_priority, d_mix = default_spec_values(cfg)
-    return [
-        s
-        for s in specs
-        if all(
-            qi in observed or (s.priority[qi] == d_priority[qi] and s.mix[qi] == d_mix[qi])
-            for qi in range(len(QUADRANTS))
-        )
-    ]
+
+    def keep(s: StrategySpec) -> bool:
+        for qi in range(len(QUADRANTS)):
+            if qi in observed:
+                continue
+            if s.mix[qi] != d_mix[qi]:
+                return False
+            if s.weighting is Weighting.FIXED and s.priority[qi] != d_priority[qi]:
+                return False
+        return True
+
+    return [s for s in specs if keep(s)]
 
 
 def strategy_grid(cfg: BrownConfig) -> list[StrategySpec]:
-    """Cartesian product of priority shares (per quadrant) and mix options (per quadrant)."""
-    shares = [cfg.priority_shares] * len(QUADRANTS)
-    mixes = [cfg.quadrants[q].mix_options for q in QUADRANTS]
-    return [
-        StrategySpec(tuple(p), tuple(m))
-        for p in itertools.product(*shares)
-        for m in itertools.product(*mixes)
+    """Fixed grid (priority share per quadrant) and dynamic grid (share range, scale), each
+    crossed with the mix options and the rebalancing rules."""
+    mixes = list(itertools.product(*(cfg.quadrants[q].mix_options for q in QUADRANTS)))
+    specs = [
+        StrategySpec(tuple(m), reb, Weighting.FIXED, tuple(p))
+        for reb in cfg.rebalancing
+        for p in itertools.product(*[cfg.priority_shares] * len(QUADRANTS))
+        for m in mixes
     ]
+    dyn = cfg.dynamic
+    if dyn is not None:
+        specs += [
+            StrategySpec(tuple(m), reb, Weighting.DYNAMIC, (), (lo, hi), scale)
+            for reb in cfg.rebalancing
+            for lo in dyn.min_shares
+            for hi in dyn.max_shares
+            if lo < hi
+            for scale in dyn.scales_pct
+            for m in mixes
+        ]
+    return specs
+
+
+def rebalance_mask(rule: Rebalance, dates: pd.DatetimeIndex, q_idx: np.ndarray) -> np.ndarray:
+    """``(T,)`` True at the month-ends where the strategy trades (always the first one)."""
+    months = pd.DatetimeIndex(dates).month.to_numpy()
+    if rule is Rebalance.MONTHLY:
+        mask = np.ones(len(dates), dtype=bool)
+    elif rule is Rebalance.QUARTERLY:
+        mask = months % 3 == 0
+    elif rule is Rebalance.YEARLY:
+        mask = months == 12
+    else:
+        mask = np.r_[True, q_idx[1:] != q_idx[:-1]]
+    mask = mask.copy()
+    if len(mask):
+        mask[0] = True
+    return mask
 
 
 # ---------------------------------------------------------------------------
@@ -253,29 +425,30 @@ def month_end_closes(closes: pd.DataFrame) -> pd.DataFrame:
 
 @dataclass(frozen=True)
 class BrownInputs:
-    """Aligned monthly inputs: ``closes`` and ``regimes`` share the same month-end index."""
+    """Aligned monthly inputs sharing one month-end index."""
 
-    closes: pd.DataFrame  # columns = asset keys + "BENCHMARK"
+    closes: pd.DataFrame  # total-return closes: asset keys + BENCHMARK_COL
     regimes: pd.DataFrame  # X_COL, Y_COL, quadrant
     daily_regime: pd.Series  # latest daily (X, Y, quadrant) for today's recommendation
     proxies: dict[str, str]
+    prices: pd.DataFrame | None = None  # price-only closes (same columns): distributions
 
 
 def align_inputs(
-    asset_closes: pd.DataFrame,
-    benchmark_close: pd.Series,
+    total_closes: pd.DataFrame,
     ratios: pd.DataFrame,
     proxies: dict[str, str],
+    price_closes: pd.DataFrame | None = None,
 ) -> BrownInputs:
-    """Keep months where the regime and every asset price are known (start = first such
-    month-end). Months are keyed by calendar month, dated by the asset month-end close."""
-    closes = month_end_closes(
-        pd.concat([asset_closes, benchmark_close.rename("BENCHMARK")], axis=1)
-    )
+    """Keep months where the regime and every price are known (start = first such
+    month-end). Months are keyed by calendar month, dated by the last trading close."""
+    closes = month_end_closes(total_closes)
+    stamp = pd.Series(closes.index, index=closes.index.to_period("M"))
+    closes.index = closes.index.to_period("M")
     regimes = monthly_regimes(ratios)
-    closes.index, regimes.index = closes.index.to_period("M"), regimes.index.to_period("M")
-    dates = closes.index.intersection(regimes.index)
-    closes, regimes = closes.loc[dates], regimes.loc[dates]
+    regimes.index = regimes.index.to_period("M")
+    periods = closes.index.intersection(regimes.index)
+    closes, regimes = closes.loc[periods], regimes.loc[periods]
     complete = closes.notna().all(axis=1)
     if not complete.any():
         raise ValueError("No month with every asset price and a known regime")
@@ -283,9 +456,16 @@ def align_inputs(
     closes, regimes = closes.loc[first:], regimes.loc[first:]
     if closes.isna().any().any():
         raise ValueError("Missing asset prices after the start month")
-    month_end = month_end_closes(asset_closes).index
-    stamp = pd.Series(month_end, index=month_end.to_period("M"))
-    closes.index = regimes.index = pd.DatetimeIndex(stamp.reindex(closes.index).to_numpy())
+    dates = pd.DatetimeIndex(stamp.reindex(closes.index).to_numpy())
+    prices = None
+    if price_closes is not None:
+        prices = month_end_closes(price_closes)
+        prices.index = prices.index.to_period("M")
+        prices = prices.reindex(closes.index)
+        if prices.isna().any().any():
+            raise ValueError("Missing price-only closes after the start month")
+        prices.index = dates
+    closes.index = regimes.index = dates
     xy = ratios[[X_COL, Y_COL]].dropna().iloc[-1]
     daily = pd.Series(
         {
@@ -295,54 +475,108 @@ def align_inputs(
             "quadrant": classify_quadrant(xy[X_COL], xy[Y_COL]),
         }
     )
-    return BrownInputs(closes, regimes, daily, proxies)
+    return BrownInputs(closes, regimes, daily, proxies, prices)
 
 
 def load_brown_inputs(cfg: BrownConfig) -> BrownInputs:
-    """Fetch ETF and regime-proxy closes (cached Yahoo downloads) and align them monthly."""
+    """Fetch ETF (total-return and price-only) and regime-proxy closes, align them monthly."""
     macro_cfg = load_macro_config()
     resolved = resolve_region_proxies(cfg.region, macro_cfg)
     ratios = compute_ratios(resolved.closes, ma_window_days(macro_cfg))
     tickers = tuple(dict.fromkeys([*cfg.assets.values(), cfg.benchmark]))
-    raw = download_closes(tickers, "max")
-    asset_closes = pd.DataFrame({k: raw[t] for k, t in cfg.assets.items()})
-    return align_inputs(asset_closes, raw[cfg.benchmark], ratios, dict(resolved.tickers))
+
+    def frame(raw: pd.DataFrame) -> pd.DataFrame:
+        cols = {k: raw[t] for k, t in cfg.assets.items()} | {BENCHMARK_COL: raw[cfg.benchmark]}
+        return pd.DataFrame(cols)
+
+    total = frame(download_closes(tickers, "max"))
+    prices = frame(download_closes(tickers, "max", adjusted=False))
+    return align_inputs(total, ratios, dict(resolved.tickers), prices)
 
 
-# ---------------------------------------------------------------------------
-# Simulation
-# ---------------------------------------------------------------------------
+def split_returns(inputs: BrownInputs, columns: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+    """Monthly ``(price, distribution)`` returns, ``(T - 1, len(columns))`` each.
 
-
-def simulate_weights(
-    weights: np.ndarray, regime_idx: np.ndarray, returns: np.ndarray, cost_rate: float
-) -> np.ndarray:
-    """Vectorised monthly backtest of many strategies.
-
-    ``weights``: ``(S, Q, A)`` target weights per strategy/quadrant/asset.
-    ``regime_idx``: ``(T,)`` quadrant index read at month-end ``t`` (``T`` = months).
-    ``returns``: ``(T - 1, A)`` asset returns from month-end ``t`` to ``t + 1``.
-    Returns the ``(S, T)`` value paths (start = 1). At each month-end the drifted
-    portfolio is rebalanced to the regime's targets, paying ``cost_rate`` on turnover
-    (the initial purchase from cash included).
+    Distributions = total return (adjusted closes) minus price return (raw closes); without
+    price-only data everything is treated as price return (no distribution tax).
     """
-    n_strat, _, n_assets = weights.shape
-    n_months = len(regime_idx)
+    total = inputs.closes[list(columns)].to_numpy(dtype=float)
+    total_ret = total[1:] / total[:-1] - 1.0
+    if inputs.prices is None:
+        return total_ret, np.zeros_like(total_ret)
+    price = inputs.prices[list(columns)].to_numpy(dtype=float)
+    dist = np.clip(total_ret - (price[1:] / price[:-1] - 1.0), 0.0, None)
+    return total_ret - dist, dist
+
+
+# ---------------------------------------------------------------------------
+# Simulation (after costs and French flat tax)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SimOutput:
+    paths: np.ndarray  # (S, T) liquidation values (start = 1)
+    costs: np.ndarray  # (S,) trading costs paid (start-capital units)
+    taxes: np.ndarray  # (S,) taxes paid along the way (excl. the final liquidation tax)
+
+
+def simulate(
+    targets: np.ndarray,
+    rebalance: np.ndarray,
+    price_ret: np.ndarray,
+    dist_ret: np.ndarray,
+    cost_rate: float,
+    tax_rate: float,
+) -> SimOutput:
+    """Vectorised monthly backtest of many strategies on a French taxable account.
+
+    ``targets``: ``(S, T, A)`` target weights read at each month-end.
+    ``rebalance``: ``(T,)`` month-ends where the portfolio is traded back to its targets
+    (the first one buys from cash). ``price_ret`` / ``dist_ret``: ``(T - 1, A)`` price and
+    distribution returns over each month.
+
+    * Trades pay ``cost_rate`` of the traded amount.
+    * Sales realise gains against an average cost basis (French PMP); the flat tax applies
+      to the net gain after losses carried forward (losses never expire here).
+    * Distributions are taxed when paid, the rest is reinvested in the same asset.
+    * Each value is the liquidation value: holdings minus the tax that selling everything
+      would trigger on the unrealised net gain.
+    """
+    n_strat, n_months, n_assets = targets.shape
+    hold = np.zeros((n_strat, n_assets))
+    basis = np.zeros((n_strat, n_assets))
+    losses = np.zeros(n_strat)  # realised capital losses carried forward
+    costs = np.zeros(n_strat)
+    taxes = np.zeros(n_strat)
     values = np.ones((n_strat, n_months))
-    held = np.zeros((n_strat, n_assets))  # drifted weights before rebalancing
-    value = np.ones(n_strat)
     for t in range(n_months - 1):
-        target = weights[:, regime_idx[t], :]
-        turnover = np.abs(target - held).sum(axis=1)
-        value = value * (1.0 - cost_rate * turnover)
-        growth = 1.0 + returns[t]
-        port = target @ growth
-        value = value * port
-        held = target * growth / port[:, None]
-        values[:, t + 1] = value
-    if n_months:
-        values[:, 0] = 1.0
-    return values
+        if rebalance[t]:
+            value = hold.sum(axis=1) if t else np.ones(n_strat)
+            w = targets[:, t, :]
+            trade = w * value[:, None] - hold
+            cost = cost_rate * np.abs(trade).sum(axis=1)
+            sold = np.clip(-trade, 0.0, None)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                frac = np.where(hold > 0, sold / hold, 0.0)
+            gains = (sold - basis * frac).sum(axis=1) - losses
+            tax = tax_rate * np.clip(gains, 0.0, None)
+            losses = np.clip(-gains, 0.0, None)
+            new_hold = w * (value - cost - tax)[:, None]  # costs and tax paid from the sales
+            with np.errstate(divide="ignore", invalid="ignore"):
+                kept = np.where(hold > 0, np.minimum(new_hold, hold) / hold, 0.0)
+            basis = basis * kept + np.clip(new_hold - hold, 0.0, None)
+            hold = new_hold
+            costs += cost
+            taxes += tax
+        paid = hold * dist_ret[t]
+        taxes += tax_rate * paid.sum(axis=1)
+        reinvested = paid * (1.0 - tax_rate)
+        hold = hold * (1.0 + price_ret[t]) + reinvested
+        basis = basis + reinvested
+        unrealised = (hold - basis).sum(axis=1) - losses
+        values[:, t + 1] = hold.sum(axis=1) - tax_rate * np.clip(unrealised, 0.0, None)
+    return SimOutput(values, costs, taxes)
 
 
 def drawdown(values: np.ndarray) -> np.ndarray:
@@ -380,11 +614,11 @@ class BrownResult:
     cfg: BrownConfig
     inputs: BrownInputs
     specs: list[StrategySpec]
-    metrics: pd.DataFrame  # one row per strategy (+ spec label), sorted by rank
-    paths: np.ndarray  # (S, T) value paths, same order as ``specs``
+    metrics: pd.DataFrame  # one row per strategy (+ label, costs, taxes), sorted by rank
+    paths: np.ndarray  # (S, T) liquidation value paths, same order as ``specs``
     winner: int  # index into ``specs`` / ``paths``
-    benchmark: pd.Series  # S&P 500 buy & hold, value in $
-    classic: pd.Series  # classic Brown 25 x 4, rebalanced monthly, value in $
+    benchmark: pd.Series  # S&P 500 buy & hold, liquidation value in $
+    classic: pd.Series  # classic Brown 25 x 4, liquidation value in $
     reference_metrics: pd.DataFrame = field(default_factory=pd.DataFrame)
     unobserved: list[Quadrant] = field(default_factory=list)  # default weights, not optimised
 
@@ -401,43 +635,63 @@ class BrownResult:
     def winner_spec(self) -> StrategySpec:
         return self.specs[self.winner]
 
-    def winner_weights(self) -> pd.DataFrame:
-        """Winner's target weights, quadrant x asset label (fractions)."""
-        w = self.winner_spec().weights(self.cfg)
-        return pd.DataFrame(
-            w,
-            index=[q.value for q in QUADRANTS],
-            columns=[self.cfg.labels[k] for k in self.cfg.asset_keys],
-        )
+    def _regime_arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        regimes = self.inputs.regimes
+        q_idx = np.array([QUADRANTS.index(Quadrant(q)) for q in regimes["quadrant"]])
+        return q_idx, regimes[X_COL].to_numpy(float), regimes[Y_COL].to_numpy(float)
+
+    def weights_table(self) -> pd.DataFrame:
+        """Winner's weights per quadrant (fractions, asset keys as columns). Dynamic winners
+        get two rows per quadrant: near the axes and deep in the corner."""
+        spec = self.winner_spec()
+        names = [q.value for q in QUADRANTS]
+        if spec.weighting is Weighting.FIXED:
+            return pd.DataFrame(spec.weights(self.cfg), index=names, columns=self.cfg.asset_keys)
+        lo, hi = spec.share_range
+        rows, index = [], []
+        for q, w_lo, w_hi in zip(
+            names,
+            spec.quadrant_weights(self.cfg, [lo] * len(QUADRANTS)),
+            spec.quadrant_weights(self.cfg, [hi] * len(QUADRANTS)),
+            strict=True,
+        ):
+            rows += [w_lo, w_hi]
+            index += [f"{q} — near the axes", f"{q} — in the corner"]
+        return pd.DataFrame(rows, index=index, columns=self.cfg.asset_keys)
 
     def allocation_history(self) -> pd.DataFrame:
-        """Target weights of the winner at each month-end (labels as columns)."""
-        w = self.winner_spec().weights(self.cfg)
-        idx = [QUADRANTS.index(Quadrant(q)) for q in self.inputs.regimes["quadrant"]]
+        """Winner's target weights read at each month-end (labels as columns)."""
+        q_idx, x, y = self._regime_arrays()
+        w = self.winner_spec().targets(self.cfg, q_idx, x, y)
         return pd.DataFrame(
-            w[idx], index=self.dates, columns=[self.cfg.labels[k] for k in self.cfg.asset_keys]
+            w, index=self.dates, columns=[self.cfg.labels[k] for k in self.cfg.asset_keys]
         )
 
+    def today_share(self) -> float:
+        """Winner's priority-sleeve share for today's daily coordinates."""
+        daily = self.inputs.daily_regime
+        qi = np.array([QUADRANTS.index(Quadrant(daily["quadrant"]))])
+        share = self.winner_spec().priority_share(qi, [daily[X_COL]], [daily[Y_COL]])
+        return float(share[0])
+
     def recommendation(self) -> pd.DataFrame:
-        """Today's allocation: winner weights for the latest *daily* quadrant."""
-        quadrant = Quadrant(self.inputs.daily_regime["quadrant"])
-        w = self.winner_spec().weights(self.cfg)[QUADRANTS.index(quadrant)]
-        keys = self.cfg.asset_keys
+        """Today's allocation: winner targets for the latest *daily* quadrant & coordinates."""
+        daily = self.inputs.daily_regime
+        qi = np.array([QUADRANTS.index(Quadrant(daily["quadrant"]))])
+        w = self.winner_spec().targets(
+            self.cfg, qi, np.array([daily[X_COL]]), np.array([daily[Y_COL]])
+        )[0]
         rows = [
             {"asset": self.cfg.labels[k], "ticker": self.cfg.assets[k], "weight_pct": w[i] * 100}
-            for i, k in enumerate(keys)
+            for i, k in enumerate(self.cfg.asset_keys)
         ]
         return pd.DataFrame(rows).sort_values("weight_pct", ascending=False, ignore_index=True)
 
-
-def _rebalanced_path(
-    weights: Mapping[str, float], cfg: BrownConfig, returns: np.ndarray, n: int
-) -> np.ndarray:
-    w = np.array([weights.get(k, 0.0) for k in cfg.asset_keys])
-    stacked = np.broadcast_to(w, (1, len(QUADRANTS), len(w)))
-    return simulate_weights(
-        np.ascontiguousarray(stacked), np.zeros(n, dtype=int), returns, cfg.cost_rate
-    )[0]
+    def best_by_rule(self) -> pd.DataFrame:
+        """Best strategy (by rank) for each weighting type x rebalancing rule."""
+        m = self.metrics
+        best = m.loc[m.groupby(["weighting", "rebalancing"], sort=False)["rank"].idxmin()]
+        return best.sort_values("rank", ignore_index=True)
 
 
 def run_brown(
@@ -446,39 +700,77 @@ def run_brown(
     """Simulate every grid strategy plus the references, rank by Calmar (then CAGR)."""
     specs = list(specs or strategy_grid(cfg))
     closes = inputs.closes
-    asset_prices = closes[cfg.asset_keys].to_numpy(dtype=float)
-    returns = asset_prices[1:] / asset_prices[:-1] - 1.0
-    regime_idx = np.array([QUADRANTS.index(Quadrant(q)) for q in inputs.regimes["quadrant"]])
     n = len(closes)
     if n < 13:
         raise ValueError("Need at least 13 month-ends of aligned data")
-
-    observed = {int(i) for i in regime_idx[:-1]}  # regimes that actually drove a month
-    specs = restrict_to_observed(specs, cfg, observed)
-    weights = np.stack([s.weights(cfg) for s in specs])
-    paths = simulate_weights(weights, regime_idx, returns, cfg.cost_rate)
-
     dates = pd.DatetimeIndex(closes.index)
-    cash = returns[:, cfg.asset_keys.index("CASH")] if "CASH" in cfg.asset_keys else np.zeros(n - 1)
+    regimes = inputs.regimes
+    q_idx = np.array([QUADRANTS.index(Quadrant(q)) for q in regimes["quadrant"]])
+    x, y = regimes[X_COL].to_numpy(float), regimes[Y_COL].to_numpy(float)
+    price_ret, dist_ret = split_returns(inputs, cfg.asset_keys)
+
+    observed = {int(i) for i in q_idx[:-1]}  # regimes that actually drove a month
+    specs = restrict_to_observed(specs, cfg, observed)
+    paths = np.empty((len(specs), n))
+    costs, taxes = np.zeros(len(specs)), np.zeros(len(specs))
+    for rule in dict.fromkeys(s.rebalance for s in specs):
+        members = [i for i, s in enumerate(specs) if s.rebalance is rule]
+        targets = np.stack([specs[i].targets(cfg, q_idx, x, y) for i in members])
+        out = simulate(
+            targets,
+            rebalance_mask(rule, dates, q_idx),
+            price_ret,
+            dist_ret,
+            cfg.cost_rate,
+            cfg.tax_rate,
+        )
+        paths[members], costs[members], taxes[members] = out.paths, out.costs, out.taxes
+
+    cash_total = price_ret + dist_ret
+    has_cash = "CASH" in cfg.asset_keys
+    cash = cash_total[:, cfg.asset_keys.index("CASH")] if has_cash else np.zeros(n - 1)
     metrics = path_metrics(paths, dates, cash)
+    metrics["costs_usd"] = costs * cfg.initial_capital
+    metrics["taxes_usd"] = taxes * cfg.initial_capital
     metrics.insert(0, "strategy", [s.label() for s in specs])
-    order = metrics.sort_values(["calmar", "cagr_pct"], ascending=False).index
+    metrics.insert(1, "weighting", [s.weighting.label for s in specs])
+    metrics.insert(2, "rebalancing", [s.rebalance.label for s in specs])
+    order = metrics.sort_values(["calmar", "cagr_pct"], ascending=False, kind="stable").index
     winner = int(order[0])
     metrics = metrics.loc[order].reset_index(names="id")
     metrics.insert(1, "rank", np.arange(1, len(metrics) + 1))
 
-    bench_prices = closes["BENCHMARK"].to_numpy(dtype=float)
-    bench = pd.Series(
-        bench_prices / bench_prices[0] * cfg.initial_capital, index=dates, name="S&P 500"
+    # References: S&P 500 bought once and held; classic Brown 25x4 on its own rebalancing.
+    b_price, b_dist = split_returns(inputs, [BENCHMARK_COL])
+    buy_once = np.zeros(n, dtype=bool)
+    buy_once[0] = True
+    bench = simulate(np.ones((1, n, 1)), buy_once, b_price, b_dist, cfg.cost_rate, cfg.tax_rate)
+    classic_w = np.array([cfg.classic_brown.get(k, 0.0) for k in cfg.asset_keys])
+    classic = simulate(
+        np.broadcast_to(classic_w, (1, n, len(classic_w))).copy(),
+        rebalance_mask(cfg.classic_rebalancing, dates, q_idx),
+        price_ret,
+        dist_ret,
+        cfg.cost_rate,
+        cfg.tax_rate,
     )
-    classic_path = _rebalanced_path(cfg.classic_brown, cfg, returns, n)
-    classic = pd.Series(classic_path * cfg.initial_capital, index=dates, name="Classic Brown")
-    refs = path_metrics(
-        np.vstack([paths[winner], bench_prices / bench_prices[0], classic_path]), dates, cash
-    )
+    refs = path_metrics(np.vstack([paths[winner], bench.paths[0], classic.paths[0]]), dates, cash)
+    refs["costs_usd"] = np.r_[costs[winner], bench.costs, classic.costs] * cfg.initial_capital
+    refs["taxes_usd"] = np.r_[taxes[winner], bench.taxes, classic.taxes] * cfg.initial_capital
     refs.index = ["Enhanced Brown (winner)", "S&P 500 (buy & hold)", "Classic Brown 25x4"]
     unobserved = [q for qi, q in enumerate(QUADRANTS) if qi not in observed]
-    return BrownResult(cfg, inputs, specs, metrics, paths, winner, bench, classic, refs, unobserved)
+    return BrownResult(
+        cfg,
+        inputs,
+        specs,
+        metrics,
+        paths,
+        winner,
+        pd.Series(bench.paths[0] * cfg.initial_capital, index=dates, name="S&P 500"),
+        pd.Series(classic.paths[0] * cfg.initial_capital, index=dates, name="Classic Brown"),
+        refs,
+        unobserved,
+    )
 
 
 def regime_counts(regimes: pd.DataFrame) -> pd.Series:

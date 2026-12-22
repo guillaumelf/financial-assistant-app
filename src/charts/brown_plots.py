@@ -42,7 +42,11 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
         shared_xaxes=True,
         row_heights=[0.6, 0.25, 0.15],
         vertical_spacing=0.04,
-        subplot_titles=("Portfolio value ($)", "Drawdown (%)", "Macro quadrant (month-end)"),
+        subplot_titles=(
+            "Value if liquidated ($): after trading costs and French flat tax",
+            "Drawdown (%)",
+            "Macro quadrant (month-end)",
+        ),
     )
     series = {
         "Enhanced Brown (winner)": result.equity(),
@@ -101,27 +105,37 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
 def plot_strategy_cloud(result: b.BrownResult) -> go.Figure:
     """Every simulated strategy: CAGR vs max drawdown, coloured by Calmar; references labelled."""
     m = result.metrics
+    cmin, cmax = float(m["calmar"].min()), float(m["calmar"].max())
     fig = go.Figure()
-    fig.add_scatter(
-        x=m["max_drawdown_pct"],
-        y=m["cagr_pct"],
-        mode="markers",
-        name=f"Simulated strategies ({len(m)})",
-        marker={
-            "size": 8,
-            "color": m["calmar"],
-            "colorscale": "Greens",
-            "cmin": float(m["calmar"].min()),
-            "cmax": float(m["calmar"].max()),
-            "colorbar": {"title": {"text": "Calmar"}, "thickness": 12},
-            "line": {"color": t.SURFACE, "width": 1},
-        },
-        customdata=np.column_stack([m["rank"], m["strategy"], m["calmar"]]),
-        hovertemplate=(
-            "#%{customdata[0]} · %{customdata[1]}<br>CAGR %{y:.1f}% · Max DD %{x:.1f}%"
-            "<br>Calmar %{customdata[2]:.2f}<extra></extra>"
-        ),
-    )
+    # One trace per weighting type (marker shape), one shared Calmar colour scale.
+    for i, (weighting, symbol) in enumerate(
+        [(b.Weighting.FIXED, "circle"), (b.Weighting.DYNAMIC, "triangle-up")]
+    ):
+        part = m[m["weighting"] == weighting.label]
+        if part.empty:
+            continue
+        fig.add_scatter(
+            x=part["max_drawdown_pct"],
+            y=part["cagr_pct"],
+            mode="markers",
+            name=f"{weighting.label} ({len(part)})",
+            marker={
+                "size": 8,
+                "symbol": symbol,
+                "color": part["calmar"],
+                "colorscale": "Greens",
+                "cmin": cmin,
+                "cmax": cmax,
+                "showscale": i == 0,
+                "colorbar": {"title": {"text": "Calmar"}, "thickness": 12},
+                "line": {"color": t.SURFACE, "width": 1},
+            },
+            customdata=np.column_stack([part["rank"], part["strategy"], part["calmar"]]),
+            hovertemplate=(
+                "#%{customdata[0]} · %{customdata[1]}<br>CAGR %{y:.1f}% · Max DD %{x:.1f}%"
+                "<br>Calmar %{customdata[2]:.2f}<extra></extra>"
+            ),
+        )
     refs = result.reference_metrics
     markers = {
         "Enhanced Brown (winner)": ("star", 20, SERIES_COLORS["Enhanced Brown (winner)"]),
@@ -161,12 +175,12 @@ def plot_strategy_cloud(result: b.BrownResult) -> go.Figure:
 def plot_quadrant_weights(result: b.BrownResult) -> go.Figure:
     """Winner's target weights per quadrant (100% stacked bars, fixed asset colours)."""
     cfg = result.cfg
-    weights = result.winner_spec().weights(cfg) * 100
-    unobserved = set(result.unobserved)
-    rows = [f"{q.value}*" if q in unobserved else q.value for q in b.QUADRANTS]
+    table = result.weights_table() * 100
+    unobserved = {q.value for q in result.unobserved}
+    rows = [f"{name}*" if name.split(" — ")[0] in unobserved else name for name in table.index]
     fig = go.Figure()
-    for ai, key in enumerate(cfg.asset_keys):
-        values = weights[:, ai]
+    for key in cfg.asset_keys:
+        values = table[key].to_numpy()
         fig.add_bar(
             y=rows,
             x=values,
@@ -184,12 +198,12 @@ def plot_quadrant_weights(result: b.BrownResult) -> go.Figure:
     title = "Winning strategy: target weights by quadrant"
     if unobserved:
         title += " (* never observed: default weights)"
-    t.base_layout(fig, title, height=380)
+    t.base_layout(fig, title, height=200 + 45 * len(rows))
     # Legend below the bars: above, it wraps into the title on narrow screens.
     fig.update_layout(
         barmode="stack",
         hovermode="closest",
-        margin={"l": 170, "t": 50, "b": 80},
+        margin={"l": 290 if len(rows) > 4 else 170, "t": 50, "b": 80},
         legend={"orientation": "h", "yanchor": "top", "y": -0.18, "x": 0.0, "traceorder": "normal"},
     )
     fig.update_xaxes(range=[0, 100], ticksuffix="%", showgrid=True, gridcolor=t.GRID)

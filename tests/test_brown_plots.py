@@ -34,15 +34,21 @@ def test_equity_drawdown_regime_panels(result):
 
 def test_strategy_cloud_marks_references(result):
     fig = bp.plot_strategy_cloud(result)
-    assert len(fig.data[0].x) == len(result.specs)
-    labels = [tr.name for tr in fig.data[1:]]
+    fixed, dynamic = fig.data[0], fig.data[1]
+    assert fixed.marker.symbol == "circle" and dynamic.marker.symbol == "triangle-up"
+    assert len(fixed.x) + len(dynamic.x) == len(result.specs)
+    assert fixed.marker.cmin == dynamic.marker.cmin  # one shared Calmar colour scale
+    assert fixed.marker.showscale and not dynamic.marker.showscale
+    labels = [tr.name for tr in fig.data[2:]]
     assert labels == ["Enhanced Brown (winner)", "S&P 500 (buy & hold)", "Classic Brown 25x4"]
     winner = result.reference_metrics.loc["Enhanced Brown (winner)"]
-    assert fig.data[1].y[0] == pytest.approx(winner["cagr_pct"])
-    assert fig.data[1].y[0] == pytest.approx(result.metrics.iloc[0]["cagr_pct"])
+    assert fig.data[2].y[0] == pytest.approx(winner["cagr_pct"])
+    assert fig.data[2].y[0] == pytest.approx(result.metrics.iloc[0]["cagr_pct"])
 
 
 def test_quadrant_weights_stack_to_100_and_flag_unobserved(result):
+    fixed_only = [s for s in result.specs if s.weighting is b.Weighting.FIXED]
+    result = b.run_brown(CFG, result.inputs, fixed_only)
     fig = bp.plot_quadrant_weights(result)
     assert [tr.name for tr in fig.data] == [CFG.labels[k] for k in CFG.asset_keys]
     totals = np.sum([np.array(tr.x) for tr in fig.data], axis=0)
@@ -64,3 +70,19 @@ def test_recommendation_bars_only_held_assets(result):
     assert "QLD" not in " ".join(fig.data[0].y)  # inflationary bust: Nasdaq x2 avoided
     empty = bp.plot_recommendation(reco.assign(weight_pct=0.0), keys_by_label)
     assert "No allocation" in empty.layout.annotations[0].text
+
+
+def test_dynamic_winner_weights_show_both_ends(result):
+    spec = b.StrategySpec(
+        (1.0, 0.5, 0.5, 1.0), weighting=b.Weighting.DYNAMIC, share_range=(0.3, 0.85), scale_pct=20
+    )
+    fig = bp.plot_quadrant_weights(b.run_brown(CFG, result.inputs, [spec]))
+    rows = list(fig.data[0].y)
+    assert len(rows) == 8
+    assert rows[:2] == [
+        "Disinflationary Boom — near the axes",
+        "Disinflationary Boom — in the corner",
+    ]
+    assert rows[2] == "Inflationary Boom — near the axes*"
+    ndx = dict(zip(rows, fig.data[0].x, strict=True))
+    assert ndx[rows[0]] == pytest.approx(30.0) and ndx[rows[1]] == pytest.approx(85.0)

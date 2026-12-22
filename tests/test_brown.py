@@ -1,8 +1,9 @@
-"""Enhanced Brown Portfolio engine: config rules, grid, vectorised backtest, ranking."""
+"""Enhanced Brown Portfolio engine: config rules, grids, taxed backtest, ranking."""
 
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 
 import numpy as np
@@ -14,30 +15,42 @@ from src.analytics.macro_quadrants import X_COL, Y_COL, Quadrant
 
 RAW = json.loads(b.BROWN_CONFIG_PATH.read_text(encoding="utf-8"))
 CFG = b.parse_brown_config(RAW)
+FRICTIONLESS = dataclasses.replace(CFG, cost_rate=0.0, tax_rate=0.0)
 Q = list(b.QUADRANTS)
+N_MIX = 9  # 3 gold/S&P 500 splits x 3 energy/T-bills splits
 
 
 # ---------------------------------------------------------------------------
-# Config & rules
+# Config, rules & grids
 # ---------------------------------------------------------------------------
+
+
+def all_weight_sets(spec: b.StrategySpec) -> np.ndarray:
+    if spec.weighting is b.Weighting.FIXED:
+        return spec.weights(CFG)[None]
+    lo, hi = spec.share_range  # weights are linear in the share: both ends cover the range
+    return np.stack([spec.quadrant_weights(CFG, [s] * 4) for s in (lo, hi)])
 
 
 def test_shipped_config_respects_every_rule_for_every_grid_point():
     gold, bonds = CFG.asset_keys.index("GOLD"), CFG.asset_keys.index("LONG_BONDS")
     grid = b.strategy_grid(CFG)
-    assert len(grid) == 4**4 * 3 * 3
+    fixed = [s for s in grid if s.weighting is b.Weighting.FIXED]
+    dynamic = [s for s in grid if s.weighting is b.Weighting.DYNAMIC]
+    assert len(fixed) == 4**4 * N_MIX * 4  # shares^quadrants x mixes x rebalancing rules
+    assert len(dynamic) == 2 * 2 * 3 * N_MIX * 4  # min x max x scale x mixes x rules
     for spec in grid:
-        w = spec.weights(CFG)
-        assert np.allclose(w.sum(axis=1), 1.0)
-        assert (w >= 0).all()
-        assert not ((w[:, gold] > 0) & (w[:, bonds] > 0)).any()  # never gold AND long bonds
-        for qi, quadrant in enumerate(Q):
-            for asset in CFG.quadrants[quadrant].avoid:
-                assert w[qi, CFG.asset_keys.index(asset)] == 0.0
+        for w in all_weight_sets(spec):
+            assert np.allclose(w.sum(axis=1), 1.0)
+            assert (w >= 0).all() and (w < 1).all()  # never 100% in one asset
+            assert not ((w[:, gold] > 0) & (w[:, bonds] > 0)).any()  # never gold AND bonds
+            for qi, quadrant in enumerate(Q):
+                for asset in CFG.quadrants[quadrant].avoid:
+                    assert w[qi, CFG.asset_keys.index(asset)] == 0.0
 
 
 def test_quadrant_priorities_match_the_user_rules():
-    spec = b.StrategySpec(priority=(0.7, 0.7, 0.7, 0.7), mix=(1.0, 0.5, 0.5, 1.0))
+    spec = b.StrategySpec(mix=(1.0, 0.5, 0.5, 1.0), priority=(0.7, 0.7, 0.7, 0.7))
     w = pd.DataFrame(spec.weights(CFG), index=Q, columns=CFG.asset_keys)
     assert w.loc[Quadrant.DISINFLATIONARY_BOOM].idxmax() == "NDX2X"
     assert w.loc[Quadrant.DISINFLATIONARY_BOOM, "CASH"] == 0.0
@@ -68,7 +81,10 @@ def test_quadrant_priorities_match_the_user_rules():
             lambda r: r["quadrants"]["Disinflationary Boom"].update({"priority": ["XYZ"]}),
             "unknown assets",
         ),
-        (lambda r: r.update({"priority_shares": [0.0, 0.5]}), "priority_shares"),
+        (lambda r: r.update({"priority_shares": [0.5, 1.0]}), "never 100%"),
+        (lambda r: r.update({"tax_rate": 1.2}), "tax_rate"),
+        (lambda r: r.update({"rebalancing": ["weekly"]}), "rebalancing"),
+        (lambda r: r["dynamic"].update({"min_shares": [0.9]}), "min_share below"),
     ],
 )
 def test_invalid_configs_are_rejected(mutate, message):
@@ -80,56 +96,143 @@ def test_invalid_configs_are_rejected(mutate, message):
 
 def test_restrict_to_observed_collapses_unvisited_quadrants():
     grid = b.strategy_grid(CFG)
-    observed = {0, 1, 2}  # deflationary bust never seen
-    kept = b.restrict_to_observed(grid, CFG, observed)
-    assert len(kept) == 4**3 * 3 * 3
-    d_priority, _ = b.default_spec_values(CFG)
-    assert {s.priority[3] for s in kept} == {d_priority[3]}
-    assert "D-Bust 70%" in kept[0].label() and "I-Bust" in kept[0].label()
+    kept = b.restrict_to_observed(grid, CFG, observed={0, 1, 2})  # deflationary bust unseen
+    fixed = [s for s in kept if s.weighting is b.Weighting.FIXED]
+    assert len(fixed) == 4**3 * N_MIX * 4
+    assert {s.priority[3] for s in fixed} == {b.default_spec_values(CFG)[0][3]}
+    assert len(kept) - len(fixed) == 2 * 2 * 3 * N_MIX * 4  # dynamic: nothing to collapse
+    # Inflationary bust unseen too: its energy/T-bills split collapses to the middle value.
+    kept = b.restrict_to_observed(grid, CFG, observed={0, 1})
+    assert {s.mix[2] for s in kept} == {0.5}
+
+
+def test_labels_are_readable():
+    fixed = b.StrategySpec(
+        (1.0, 0.7, 0.3, 1.0), b.Rebalance.QUARTERLY, priority=(0.4, 0.85, 0.85, 0.7)
+    )
+    assert fixed.label() == (
+        "D-Boom 40% | I-Boom 85% | I-Bust 85% | D-Bust 70% · mix I-Boom 70%/30%, "
+        "I-Bust 30%/70% · every 3 months"
+    )
+    dyn = b.StrategySpec(
+        (1.0, 0.5, 0.5, 1.0), b.Rebalance.ON_CHANGE, b.Weighting.DYNAMIC, (), (0.3, 0.85), 20
+    )
+    assert dyn.label().startswith("Dynamic 30%→85% (scale 20%)")
+    assert dyn.label().endswith("on quadrant change")
 
 
 # ---------------------------------------------------------------------------
-# Simulation maths
+# Dynamic (coordinate-driven) weighting
 # ---------------------------------------------------------------------------
 
 
-def test_simulate_single_asset_compounds_returns_minus_initial_cost():
-    weights = np.zeros((1, 4, 2))
-    weights[0, :, 0] = 1.0
-    returns = np.array([[0.10, 0.0], [-0.05, 0.0]])
-    paths = b.simulate_weights(weights, np.zeros(3, dtype=int), returns, cost_rate=0.001)
-    assert paths[0, 0] == 1.0
-    assert paths[0, 1] == pytest.approx(0.999 * 1.10)
-    assert paths[0, 2] == pytest.approx(0.999 * 1.10 * 0.95)  # no turnover after month 1
+def test_corner_intensity_is_zero_on_axes_and_grows_towards_corners():
+    x = np.array([0.0, 30.0, 10.0, 20.0, 60.0])
+    y = np.array([30.0, 0.0, 10.0, -20.0, 60.0])
+    i = b.corner_intensity(x, y, 20)
+    assert i[0] == 0.0 and i[1] == 0.0
+    assert i[2] < i[3] < i[4] < 1.0
+    assert i[3] == pytest.approx(np.tanh(1.0) ** 2)  # sign of the coordinates is irrelevant
 
 
-def test_simulate_rebalances_drift_and_pays_turnover_on_regime_change():
-    weights = np.zeros((1, 4, 2))
-    weights[0, 0] = [0.5, 0.5]
-    weights[0, 1] = [0.0, 1.0]
-    returns = np.array([[1.0, 0.0], [0.0, 0.0]])  # asset A doubles in month 1
-    regime = np.array([0, 1, 1])
-    paths = b.simulate_weights(weights, regime, returns, cost_rate=0.01)
-    v1 = 0.99 * 1.5
-    assert paths[0, 1] == pytest.approx(v1)
-    # Drifted weights (2/3, 1/3) -> target (0, 1): turnover 4/3.
-    assert paths[0, 2] == pytest.approx(v1 * (1 - 0.01 * 4 / 3))
+def test_dynamic_share_moves_between_its_bounds():
+    spec = b.StrategySpec(
+        (1.0, 0.5, 0.5, 1.0), weighting=b.Weighting.DYNAMIC, share_range=(0.3, 0.85), scale_pct=10
+    )
+    q = np.array([0, 0])
+    x, y = np.array([0.1, 80.0]), np.array([40.0, 80.0])
+    share = spec.priority_share(q, x, y)
+    assert share[0] == pytest.approx(0.3, abs=0.01)  # next to the Y axis
+    assert share[1] == pytest.approx(0.85, abs=0.001)  # deep in the corner
+    targets = spec.targets(CFG, q, x, y)
+    ndx = CFG.asset_keys.index("NDX2X")
+    assert targets[:, ndx] == pytest.approx(share)  # single-asset priority sleeve
+    assert np.allclose(targets.sum(axis=1), 1.0)
+
+
+# ---------------------------------------------------------------------------
+# Rebalancing calendar
+# ---------------------------------------------------------------------------
+
+
+def test_rebalance_masks():
+    dates = pd.date_range("2020-01-31", periods=14, freq="ME")
+    q = np.array([0, 0, 1, 1, 1, 2, 2, 0, 0, 0, 0, 0, 3, 3])
+    monthly = b.rebalance_mask(b.Rebalance.MONTHLY, dates, q)
+    quarterly = b.rebalance_mask(b.Rebalance.QUARTERLY, dates, q)
+    yearly = b.rebalance_mask(b.Rebalance.YEARLY, dates, q)
+    change = b.rebalance_mask(b.Rebalance.ON_CHANGE, dates, q)
+    assert monthly.all()
+    assert list(dates[quarterly].month) == [1, 3, 6, 9, 12]  # the first month buys
+    assert list(dates[yearly].month) == [1, 12]
+    assert list(np.flatnonzero(change)) == [0, 2, 5, 7, 12]
+
+
+# ---------------------------------------------------------------------------
+# Simulation maths: costs, drift, French flat tax
+# ---------------------------------------------------------------------------
+
+
+def run(targets, returns, rebalance=None, dist=None, cost=0.0, tax=0.0):
+    targets = np.asarray(targets, dtype=float)[None]  # (1, T, A)
+    returns = np.asarray(returns, dtype=float)
+    rebalance = np.ones(targets.shape[1], bool) if rebalance is None else np.asarray(rebalance)
+    dist = np.zeros_like(returns) if dist is None else np.asarray(dist, dtype=float)
+    return b.simulate(targets, rebalance, returns, dist, cost, tax)
+
+
+def test_single_asset_compounds_returns_minus_initial_cost():
+    out = run([[1.0, 0.0]] * 3, [[0.10, 0.0], [-0.05, 0.0]], cost=0.001)
+    assert out.paths[0].tolist() == pytest.approx([1.0, 0.999 * 1.10, 0.999 * 1.10 * 0.95])
+    assert out.costs[0] == pytest.approx(0.001)  # no turnover after the purchase
 
 
 def test_regime_read_at_month_end_drives_the_next_month_only():
-    # Asset 0 gains 10% in month 1; regime 1 (all in asset 1) is read at month-end 1.
-    weights = np.zeros((1, 4, 2))
-    weights[0, 0, 0] = 1.0
-    weights[0, 1, 1] = 1.0
-    returns = np.array([[0.10, 0.0], [0.10, 0.0]])
-    paths = b.simulate_weights(weights, np.array([0, 1, 1]), returns, cost_rate=0.0)
-    assert paths[0].tolist() == pytest.approx([1.0, 1.1, 1.1])
+    out = run([[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]], [[0.10, 0.0], [0.10, 0.0]])
+    assert out.paths[0].tolist() == pytest.approx([1.0, 1.1, 1.1])
+
+
+def test_no_trade_between_rebalancing_dates_lets_weights_drift():
+    out = run([[0.5, 0.5]] * 3, [[1.0, 0.0], [0.0, 0.0]], rebalance=[1, 0, 0], cost=0.01)
+    assert out.costs[0] == pytest.approx(0.01)  # only the initial purchase
+    assert out.paths[0, -1] == pytest.approx(0.99 * 1.5)
+
+
+def test_rebalancing_pays_cost_on_turnover():
+    out = run([[0.5, 0.5]] * 3, [[1.0, 0.0], [0.0, 0.0]], cost=0.01)
+    v1 = 0.99 * 1.5
+    assert out.paths[0, 1] == pytest.approx(v1)
+    # Drifted (2/3, 1/3) -> (1/2, 1/2): 1/3 of the value is traded.
+    assert out.paths[0, 2] == pytest.approx(v1 * (1 - 0.01 / 3))
+
+
+def test_rebalancing_realises_taxed_gains_on_average_cost():
+    out = run([[0.5, 0.5]] * 3, [[1.0, 0.0], [0.0, 0.0]], tax=0.3)
+    assert out.paths[0, 1] == pytest.approx(1.5 - 0.3 * 0.5)  # liquidation value
+    # Rebalancing sells 0.25 of A (cost basis 0.125): realised gain 0.125, tax 0.0375.
+    assert out.taxes[0] == pytest.approx(0.0375)
+    hold = 0.5 * (1.5 - 0.0375)
+    unrealised = hold - 0.5 * hold / 1.0  # A's basis shrinks pro rata; B gained nothing
+    assert out.paths[0, 2] == pytest.approx(2 * hold - 0.3 * unrealised)
+
+
+def test_realised_losses_are_carried_forward():
+    targets = [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 0.0]]
+    returns = [[-0.5, 0.0], [0.0, 1.0], [0.0, 0.0]]  # A halves, sold; B doubles, sold
+    out = run(targets, returns, tax=0.3)
+    assert out.taxes[0] == 0.0  # the gain on B is fully offset by the loss on A
+    assert out.paths[0, -1] == pytest.approx(1.0)
+
+
+def test_distributions_are_taxed_when_paid_and_reinvested():
+    out = run([[1.0]] * 3, [[0.0], [0.0]], dist=[[0.01], [0.01]], tax=0.3)
+    assert out.paths[0, -1] == pytest.approx(1.007**2)
+    assert out.taxes[0] == pytest.approx(0.003 + 0.003 * 1.007)
 
 
 def test_path_metrics_known_values():
     dates = pd.DatetimeIndex(pd.to_datetime(["2020-01-31", "2020-07-31", "2021-01-31"]))
-    values = np.array([[1.0, 0.8, 1.21]])
-    m = b.path_metrics(values, dates, np.zeros(2)).iloc[0]
+    m = b.path_metrics(np.array([[1.0, 0.8, 1.21]]), dates, np.zeros(2)).iloc[0]
     years = (dates[-1] - dates[0]).days / 365.25
     assert m["cagr_pct"] == pytest.approx((1.21 ** (1 / years) - 1) * 100)
     assert m["max_drawdown_pct"] == pytest.approx(-20.0)
@@ -142,47 +245,73 @@ def test_path_metrics_known_values():
 # ---------------------------------------------------------------------------
 
 
-def daily_ratios(days: pd.DatetimeIndex, x: list[float], y: list[float]) -> pd.DataFrame:
-    return pd.DataFrame({X_COL: x, Y_COL: y}, index=days)
-
-
 def test_align_inputs_starts_when_everything_is_known_and_keeps_partial_month():
     days = pd.bdate_range("2024-01-01", "2024-05-15")
     n = len(days)
-    assets = pd.DataFrame({k: np.linspace(100, 120, n) for k in CFG.asset_keys}, index=days)
-    assets.loc[:"2024-02-10", "NDX2X"] = np.nan  # QLD listed later
-    bench = pd.Series(np.linspace(400, 440, n), index=days)
-    x = [np.nan] * 10 + [5.0] * (n - 10)
-    ratios = daily_ratios(days, x, [-3.0] * n)
-    inputs = b.align_inputs(assets, bench, ratios, {"Equities": "SPY"})
+    cols = [*CFG.asset_keys, b.BENCHMARK_COL]
+    total = pd.DataFrame({k: np.linspace(100, 120, n) for k in cols}, index=days)
+    total.loc[:"2024-02-10", "NDX2X"] = np.nan  # QLD listed later
+    prices = total * 0.9
+    ratios = pd.DataFrame({X_COL: [np.nan] * 10 + [5.0] * (n - 10), Y_COL: -3.0}, index=days)
+    inputs = b.align_inputs(total, ratios, {"Equities": "SPY"}, prices)
     assert inputs.closes.index[0] == pd.Timestamp("2024-02-29")  # first complete month-end
     assert inputs.closes.index[-1] == pd.Timestamp("2024-05-15")  # partial current month
+    assert inputs.prices.index.equals(inputs.closes.index)
     assert set(inputs.regimes["quadrant"]) == {Quadrant.DISINFLATIONARY_BOOM}
     assert inputs.daily_regime["quadrant"] == Quadrant.DISINFLATIONARY_BOOM
+    with pytest.raises(ValueError, match="price-only"):
+        b.align_inputs(total, ratios, {}, prices.iloc[:-30])
+
+
+def test_split_returns_separates_distributions():
+    dates = pd.date_range("2020-01-31", periods=3, freq="ME")
+    closes = pd.DataFrame({"CASH": [100.0, 101.0, 102.01]}, index=dates)
+    prices = pd.DataFrame({"CASH": [100.0, 100.0, 100.0]}, index=dates)
+    inputs = b.BrownInputs(closes, pd.DataFrame(), pd.Series(dtype=object), {}, prices)
+    price_ret, dist = b.split_returns(inputs, ["CASH"])
+    assert price_ret.ravel() == pytest.approx([0.0, 0.0])
+    assert dist.ravel() == pytest.approx([0.01, 0.01])
 
 
 # ---------------------------------------------------------------------------
 # End-to-end ranking on synthetic markets
 # ---------------------------------------------------------------------------
 
+SIGNS = {
+    Quadrant.DISINFLATIONARY_BOOM: (1.0, -1.0),
+    Quadrant.INFLATIONARY_BOOM: (1.0, 1.0),
+    Quadrant.INFLATIONARY_BUST: (-1.0, 1.0),
+    Quadrant.DEFLATIONARY_BUST: (-1.0, -1.0),
+}
+
 
 def synthetic_inputs(
-    quadrants: list[Quadrant], asset_returns: dict[str, list[float]]
+    quadrants: list[Quadrant],
+    asset_returns: dict[str, list[float]],
+    xy: tuple[float, float] = (-10.0, 10.0),
 ) -> b.BrownInputs:
     dates = pd.date_range("2015-01-31", periods=len(quadrants), freq="ME")
     closes = pd.DataFrame(index=dates)
     for key in CFG.asset_keys:
         r = asset_returns.get(key, [0.0] * (len(dates) - 1))
         closes[key] = 100 * np.cumprod([1.0, *(1 + np.array(r))])
-    closes["BENCHMARK"] = closes["SPX"]
-    regimes = pd.DataFrame({X_COL: 1.0, Y_COL: 1.0, "quadrant": quadrants}, index=dates)
+    closes[b.BENCHMARK_COL] = closes["SPX"]
+    regimes = pd.DataFrame(
+        {
+            X_COL: [15.0 * SIGNS[q][0] for q in quadrants],
+            Y_COL: [15.0 * SIGNS[q][1] for q in quadrants],
+            "quadrant": quadrants,
+        },
+        index=dates,
+    )
     daily = pd.Series(
-        {"date": dates[-1], X_COL: -1.0, Y_COL: 1.0, "quadrant": Quadrant.INFLATIONARY_BUST}
+        {"date": dates[-1], X_COL: xy[0], Y_COL: xy[1], "quadrant": Quadrant.INFLATIONARY_BUST}
     )
     return b.BrownInputs(closes, regimes, daily, {})
 
 
-def test_run_brown_ranks_by_calmar_and_recommends_for_todays_quadrant():
+@pytest.fixture(scope="module")
+def market() -> b.BrownInputs:
     n = 30
     quadrants = [Quadrant.DISINFLATIONARY_BOOM] * 15 + [Quadrant.INFLATIONARY_BUST] * 15
     rng = np.random.default_rng(5)
@@ -194,29 +323,56 @@ def test_run_brown_ranks_by_calmar_and_recommends_for_todays_quadrant():
         "CASH": [0.002] * (n - 1),
         "GOLD": list(rng.normal(0.005, 0.02, n - 1)),
     }
-    res = b.run_brown(CFG, synthetic_inputs(quadrants, returns))
+    return synthetic_inputs(quadrants, returns)
+
+
+def test_run_brown_ranks_by_calmar_and_recommends_for_todays_quadrant(market):
+    res = b.run_brown(CFG, market)
     assert res.unobserved == [Quadrant.INFLATIONARY_BOOM, Quadrant.DEFLATIONARY_BUST]
-    assert len(res.specs) == 4 * 4 * 3  # D-Boom share x I-Bust share x I-Bust mix
+    fixed = 4 * 4 * 3 * 4  # D-Boom share x I-Bust share x I-Bust mix x rebalancing rules
+    dynamic = 2 * 2 * 3 * 3 * 4  # min x max x scale x I-Bust mix x rebalancing rules
+    assert len(res.specs) == fixed + dynamic
     top = res.metrics.iloc[0]
     assert top["id"] == res.winner and top["rank"] == 1
     assert (res.metrics["calmar"].diff().dropna() <= 1e-12).all()  # sorted by Calmar
     assert res.equity().iloc[0] == CFG.initial_capital
-    assert res.benchmark.iloc[-1] == pytest.approx(
-        CFG.initial_capital * res.inputs.closes["SPX"].iloc[-1] / 100
-    )
+    assert (res.metrics[["costs_usd", "taxes_usd"]] >= 0).all().all()
     reco = res.recommendation().set_index("ticker")["weight_pct"]
     assert reco.sum() == pytest.approx(100.0)
     assert reco["IEF"] == 0.0 and reco["QLD"] == 0.0  # avoided in an inflationary bust
     hist = res.allocation_history()
-    assert hist.loc[hist.index[0], CFG.labels["NDX2X"]] > 0
+    assert hist.iloc[0][CFG.labels["NDX2X"]] > 0
     assert hist.iloc[-1][CFG.labels["NDX2X"]] == 0.0
-    counts = b.regime_counts(res.inputs.regimes)
-    assert counts.to_dict() == {
+    best = res.best_by_rule()
+    assert len(best) == 8 and best["rank"].iloc[0] == 1
+    assert b.regime_counts(res.inputs.regimes).to_dict() == {
         "Disinflationary Boom": 15,
         "Inflationary Boom": 0,
         "Inflationary Bust": 15,
         "Deflationary Bust": 0,
     }
+
+
+def test_frictionless_references_match_raw_prices(market):
+    res = b.run_brown(FRICTIONLESS, market)
+    spx = market.closes["SPX"]
+    assert res.benchmark.iloc[-1] == pytest.approx(CFG.initial_capital * spx.iloc[-1] / spx.iloc[0])
+    taxed = b.run_brown(CFG, market)
+    assert taxed.benchmark.iloc[-1] < res.benchmark.iloc[-1]  # cost and liquidation tax bite
+
+
+def test_dynamic_winner_uses_todays_coordinates(market):
+    spec = b.StrategySpec(
+        (1.0, 0.5, 0.3, 1.0), weighting=b.Weighting.DYNAMIC, share_range=(0.3, 0.85), scale_pct=20
+    )
+    res = b.run_brown(CFG, market, [spec])
+    expected = 0.3 + 0.55 * np.tanh(0.5) ** 2  # today's X = -10, Y = 10
+    assert res.today_share() == pytest.approx(expected)
+    reco = res.recommendation().set_index("ticker")["weight_pct"]
+    assert reco["IXC"] == pytest.approx(expected * 30)  # energy = 30% of the priority sleeve
+    assert reco["GLD"] == pytest.approx((1 - expected) * 100)  # remainder sleeve = gold
+    table = res.weights_table()
+    assert len(table) == 8 and table.index[0].endswith("near the axes")
 
 
 def test_run_brown_needs_a_year_of_data():
