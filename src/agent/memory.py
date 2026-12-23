@@ -72,10 +72,21 @@ def summary_message(summary: str) -> dict[str, str]:
     }
 
 
+def _text_content(message: dict[str, Any]) -> str:
+    """Message text; attached images become a placeholder (they are sent only once, on
+    their own turn: see :func:`src.agent.vision.attach_images`)."""
+    names = [a.name for a in message.get("attachments") or []]
+    if not names:
+        return message["content"]
+    from src.agent.vision import placeholder
+
+    return f"{message['content']}\n{placeholder(names)}".strip()
+
+
 def build_history(
     messages: Sequence[dict[str, Any]], memory: ConversationMemory
 ) -> list[dict[str, str]]:
-    history = [{"role": m["role"], "content": m["content"]} for m in messages]
+    history = [{"role": m["role"], "content": _text_content(m)} for m in messages]
     recent = history[memory.summarized_upto :]
     return [summary_message(memory.summary), *recent] if memory.summary else recent
 
@@ -106,7 +117,7 @@ def fit_history(
     cut = max(memory.summarized_upto, len(messages) - keep_recent)
     if cut > memory.summarized_upto:
         to_fold = [
-            {"role": m["role"], "content": m["content"]}
+            {"role": m["role"], "content": _text_content(m)}
             for m in messages[memory.summarized_upto : cut]
         ]
         summary = ""

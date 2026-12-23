@@ -91,11 +91,16 @@ class CloudModel:
     context_length: int
     supports_tools: bool
     free: bool
+    supports_images: bool = False
 
     @property
     def label(self) -> str:
         ctx = f"{self.context_length // 1000}K" if self.context_length else "?"
-        return f"{self.id} · {ctx}" + (" · free" if self.free else "")
+        return (
+            f"{self.id} · {ctx}"
+            + (" · free" if self.free else "")
+            + (" · 🖼️" if self.supports_images else "")
+        )
 
 
 def _is_free(model: Mapping[str, Any]) -> bool:
@@ -120,6 +125,8 @@ def parse_models(payload: Mapping[str, Any], free_only: bool = True) -> list[Clo
                 context_length=int(m.get("context_length") or 0),
                 supports_tools=tools,
                 free=free,
+                supports_images="image"
+                in ((m.get("architecture") or {}).get("input_modalities") or []),
             )
         )
     return models
@@ -183,6 +190,19 @@ def to_openai_messages(messages: Sequence[Any]) -> list[dict[str, Any]]:
         elif role == "tool":
             call_id = pending.pop(0) if pending else f"call_orphan_{turn}"
             out.append({"role": "tool", "tool_call_id": call_id, "content": m.get("content", "")})
+        elif m.get("images"):  # OpenAI multimodal content parts (data URLs)
+            from src.agent.vision import sniff_mime
+
+            parts: list[dict[str, Any]] = [{"type": "text", "text": m.get("content") or ""}]
+            for img in m["images"]:
+                b64 = img if isinstance(img, str) else getattr(img, "value", str(img))
+                parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{sniff_mime(b64)};base64,{b64}"},
+                    }
+                )
+            out.append({"role": role, "content": parts})
         else:
             out.append({"role": role, "content": m.get("content") or ""})
     return out
@@ -259,9 +279,12 @@ class OpenRouterChatClient:
         api_key: str,
         config: Mapping[str, Any] | None = None,
         sdk_client: Any | None = None,
+        fallback_models: Sequence[str] | None = None,
     ) -> None:
         cfg = (config or load_provider_config())["openrouter"]
-        self.fallback_models: list[str] = list(cfg.get("fallback_models", []))
+        self.fallback_models: list[str] = list(
+            cfg.get("fallback_models", []) if fallback_models is None else fallback_models
+        )
         self.reasoning_effort: str | None = cfg.get("reasoning_effort")
         self._client = sdk_client or openai.OpenAI(
             api_key=api_key,
