@@ -40,6 +40,18 @@ from src.agent.openrouter_client import (
 )
 from src.agent.prompts import context_system_prompt, tool_system_prompt
 from src.agent.tools import AgentContext, Toolbox
+from src.agent.vision import (
+    IMAGE_TOKENS,
+    IMAGE_TYPES,
+    MAX_IMAGES,
+    MAX_UPLOAD_MB,
+    Attachment,
+    ImageError,
+    attach_images,
+    cloud_vision_model,
+    local_vision_model,
+    prepare_image,
+)
 from src.data import universes
 from src.data.universes import Universe, UniverseName
 from src.data.yf_client import TICKER_ERRORS, fetch_info
@@ -250,7 +262,13 @@ def _render_message(message: dict[str, Any]) -> None:
             st.caption("🔧 " + " · ".join(message["tools"]))
         if message.get("notice"):
             st.caption(message["notice"])
-        st.markdown(message["content"] or "_(no answer)_")
+        attachments: list[Attachment] = message.get("attachments") or []
+        if attachments:
+            st.image(
+                [a.data for a in attachments], caption=[a.name for a in attachments], width=220
+            )
+        if message["content"] or not attachments:
+            st.markdown(message["content"] or "_(no answer)_")
 
 
 def _format_call(name: str, args: dict[str, Any]) -> str:
@@ -349,8 +367,9 @@ def _agent_settings(config: dict[str, Any]) -> tuple[int, int, bool]:
     return int(num_ctx), int(max_rounds), bool(summarize_local)
 
 
-def _select_cloud_model(config: dict[str, Any]) -> tuple[str, int]:
-    """Cloud model picker: live tool-capable list, config default first. Returns (id, ctx)."""
+def _select_cloud_model(config: dict[str, Any]) -> tuple[str, int, dict[str, bool]]:
+    """Cloud model picker: live tool-capable list, config default first.
+    Returns (id, context length, model id -> accepts images)."""
     free_only = bool(st.session_state.get("agent_free_only", config["openrouter"]["free_only"]))
     try:
         models = _cloud_models(free_only)
@@ -368,7 +387,8 @@ def _select_cloud_model(config: dict[str, Any]) -> tuple[str, int]:
         help="Tool-capable models, newest first. Default: the strongest free model.",
     )
     model = by_id.get(choice)
-    return choice, model.context_length if model else 0
+    images = {m.id: m.supports_images for m in models}
+    return choice, model.context_length if model else 0, images
 
 
 def _select_local_model(models: list[ModelInfo], label: str) -> ModelInfo:
@@ -425,7 +445,9 @@ def render_agent_panel() -> None:
             if provider == PROVIDER_CLOUD:
                 return
 
-        cloud_id, cloud_ctx = _select_cloud_model(config) if use_cloud else ("", 0)
+        cloud_id, cloud_ctx, cloud_images = (
+            _select_cloud_model(config) if use_cloud else ("", 0, {})
+        )
         local_models = _local_models() if provider != PROVIDER_CLOUD else []
         local: ModelInfo | None = None
         if local_models:
@@ -471,12 +493,18 @@ def render_agent_panel() -> None:
             if not messages:
                 st.caption(
                     "💬 Ask e.g. *Why has ASML fallen over 3 months?* · *Analyse MSFT* · "
-                    "*Best quality stocks at a fair price?*"
+                    "*Best quality stocks at a fair price?*  \n📎 Paste, drop or attach an "
+                    "image (chart, screenshot, statement) for the model to read it"
+                    + (" — images are sent to OpenRouter." if use_cloud else ".")
                 )
             for message in messages:
                 _render_message(message)
-        prompt = st.chat_input(
-            "Ask about a stock, the screeners or the macro...", key="agent_input"
+        submitted = st.chat_input(
+            "Ask about a stock, the screeners or the macro...",
+            key="agent_input",
+            accept_file="multiple",
+            file_type=list(IMAGE_TYPES),
+            max_upload_size=MAX_UPLOAD_MB,
         )
         memory: ConversationMemory = st.session_state.get(STATE_AGENT_MEMORY, ConversationMemory())
         if memory.summary:
@@ -488,10 +516,15 @@ def render_agent_panel() -> None:
             messages.clear()
             st.session_state.pop(STATE_AGENT_MEMORY, None)
             st.rerun()
-        if not prompt:
+        prompt, images = _read_submission(submitted)
+        if not prompt and not images:
             return
-
-        messages.append({"role": "user", "content": prompt})
+        if images and not prompt:
+            prompt = "Describe and analyse this image."
+        user_message: dict[str, Any] = {"role": "user", "content": prompt}
+        if images:
+            user_message["attachments"] = images
+        messages.append(user_message)
         ctx = _agent_context()
         toolbox = Toolbox(context=ctx, mcp=mcp if mcp is not None and mcp.tools else None)
         local_client = make_client(DEFAULT_HOST)
@@ -541,14 +574,30 @@ def render_agent_panel() -> None:
             label=label,
             fallback=fallback,
         )
+        vision_notice = ""
+        if images:
+            routed = _route_images(runner, config, api_key, cloud_images, local, local_models)
+            if routed is None:
+                with chat:
+                    _render_message(messages[-1])
+                    reply = {"role": "assistant", "content": NO_VISION_MESSAGE, "tools": []}
+                    _render_message(reply)
+                messages.append(reply)
+                return
+            vision_notice = routed
+            use_tools, ctx_tokens = runner.use_tools, (ctx_tokens if use_cloud else runner.num_ctx)
         system = runner.tool_prompt if use_tools else runner.context_prompt_factory()
         budget = history_budget(ctx_tokens, system, runner.tools if use_tools else [])
+        budget = max(budget - IMAGE_TOKENS * len(images), 0)
         with chat:
             _render_message(messages[-1])
             with st.spinner("Condensing earlier conversation..."):
                 history, memory = fit_history(messages, memory, budget, summarizer)
             st.session_state[STATE_AGENT_MEMORY] = memory
+            attach_images(history, images)
             reply = _run_turn(runner, history)
+        if vision_notice:
+            reply["notice"] = f"{vision_notice} {reply['notice'] or ''}".strip()
         if ctx.watchlist_changed:
             _apply_watchlist_change(ctx.watchlist_override, reply)
         if ctx.picking_changed:
@@ -576,3 +625,83 @@ def _apply_picking_change(override: Any, reply: dict[str, Any]) -> None:
         else "🔄 Stock picking strategy updated: see the 💎 tab."
     )
     reply["notice"] = f"{reply['notice']} {notice}" if reply.get("notice") else notice
+
+
+NO_VISION_MESSAGE = (
+    "🖼️ None of the available models can read images. Pick an OpenRouter model marked 🖼️, "
+    "set `vision_model` in `config/llm_providers.json`, or install a local vision model "
+    "(e.g. `ollama pull qwen3.5:4b`)."
+)
+
+
+def _read_submission(submitted: Any) -> tuple[str, list[Attachment]]:
+    """Text and prepared images of a ``st.chat_input`` submission (str or ChatInputValue)."""
+    if submitted is None:
+        return "", []
+    if isinstance(submitted, str):
+        return submitted.strip(), []
+    files = list(submitted.files or [])
+    if len(files) > MAX_IMAGES:
+        st.warning(f"Only the first {MAX_IMAGES} images are sent.", icon="🖼️")
+    images: list[Attachment] = []
+    for file in files[:MAX_IMAGES]:
+        try:
+            images.append(prepare_image(file.name, file.getvalue()))
+        except ImageError as exc:
+            st.warning(str(exc), icon="🖼️")
+    return (submitted.text or "").strip(), images
+
+
+def _route_images(
+    runner: AgentRunner,
+    config: dict[str, Any],
+    api_key: str | None,
+    cloud_images: dict[str, bool],
+    local: ModelInfo | None,
+    local_models: list[ModelInfo] | None,
+) -> str | None:
+    """Point ``runner`` (and its local fallback) at models that can read images.
+    Returns a notice ("" if the chosen models already can), or ``None`` if none can."""
+    by_name = {m.name: m for m in local_models or []}
+    local_choice = local_vision_model(
+        local.name if local else "",
+        {name: m.capabilities for name, m in by_name.items()},
+        config.get("ollama", {}).get("vision_models", ()),
+    )
+    local_target = by_name.get(local_choice.model)
+    notices: list[str] = []
+    if isinstance(runner.client, OpenRouterChatClient):
+        cloud_cfg = config["openrouter"]
+        choice = cloud_vision_model(runner.model, cloud_images, cloud_cfg)
+        if not choice.model:
+            return None
+        assert api_key is not None
+        runner.client = OpenRouterChatClient(
+            api_key, config, fallback_models=cloud_cfg.get("vision_fallback_models", [])
+        )
+        if choice.switched:
+            notices.append(f"🖼️ {runner.model} cannot read images: sent to {choice.model}.")
+            runner.model, runner.label = choice.model, f"☁️ OpenRouter · {choice.model}"
+        fb = runner.fallback
+        if fb is not None:
+            runner.fallback = (
+                None
+                if local_target is None
+                else FallbackTarget(
+                    client=fb.client,
+                    model=local_target.name,
+                    label=f"💻 Ollama · {local_target.name}",
+                    use_tools=local_target.supports_tools,
+                    supports_thinking=local_target.supports_thinking,
+                    num_ctx=fb.num_ctx,
+                )
+            )
+        return " ".join(notices)
+    if local_target is None:
+        return None
+    if local_choice.switched:
+        notices.append(f"🖼️ {runner.model} cannot read images: sent to {local_target.name}.")
+        runner.model, runner.label = local_target.name, f"💻 Ollama · {local_target.name}"
+        runner.use_tools = local_target.supports_tools
+        runner.supports_thinking = local_target.supports_thinking
+    return " ".join(notices)
