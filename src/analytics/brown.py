@@ -13,6 +13,18 @@ and, above all, *avoids* the ones it penalises:
 * Deflationary bust    -> priority long bonds (+ cash), no gold.
 * Never less than 5% on a held asset: smaller lines are redistributed pro rata.
 * Gold and long bonds are never held at the same time.
+* Target weights are rounded to multiples of 5% (largest remainder), easy to apply.
+* Gold rules tested by the grid (the backtest decides, not a conviction): an optional
+  **trend filter** (no gold while it trades below its 10-month moving average, read at the
+  month-end) and an optional **cap** on gold's weight; the weight taken from gold goes to the
+  other held assets pro rata.
+
+Two zones share the method (``config/brown_portfolio.json``): **United States** (US ETFs in
+dollars, US regime) and **Global (EUR)** (UCITS ETFs in euros — world equities, world
+government bonds hedged in euros, gold, world energy, euro cash — Global regime, no
+leveraged sleeve). Assets younger than the backtest are spliced onto long-history proxies
+(``src.data.composite``): dollar proxies converted at EUR/USD, a dollar-hedged bond proxy made
+euro-hedged with the short-rate gap.
 
 Each quadrant has a *priority* sleeve and a *remainder* sleeve (fixed relative weights);
 the strategies differ by:
@@ -61,6 +73,8 @@ from src.analytics.macro_quadrants import (
     ma_window_days,
     resolve_region_proxies,
 )
+from src.data.composite import SeriesSpec, SeriesSpecError, build_series, spec_tickers
+from src.data.composite import validate_spec as validate_series_spec
 from src.data.fred_client import FredError, fetch_fred_series
 from src.data.yf_client import download_closes
 
@@ -68,7 +82,12 @@ log = logging.getLogger(__name__)
 
 BROWN_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "brown_portfolio.json"
 MONTHS_PER_YEAR = 12
+CURRENCY_SYMBOLS = {"USD": "$", "EUR": "€"}
 BENCHMARK_COL = "BENCHMARK"
+TREND_COL = "gold_trend_up"  # regimes column: gold at or above its moving average
+SIM_CHUNK = 4000  # strategies simulated at once (bounds memory)
+WINNER_NAME = "Enhanced Brown (winner)"
+CLASSIC_NAME = "Classic Brown 25x4"
 QUADRANTS: tuple[Quadrant, ...] = tuple(Quadrant)
 SHORT_NAMES = {
     Quadrant.DISINFLATIONARY_BOOM: "D-Boom",
@@ -97,13 +116,13 @@ class Rebalance(StrEnum):
             "quarterly": "Every 3 months",
             "yearly": "Once a year",
             "on_change": "On quadrant change",
-            "target_move_5": "When a target moves > 5 pts",
-            "target_move_10": "When a target moves > 10 pts",
+            "target_move_5": "When a target moves ≥ 5 pts",
+            "target_move_10": "When a target moves ≥ 10 pts",
         }[self.value]
 
     @property
     def threshold(self) -> float | None:
-        """Target-move rules: trade once a target weight has moved more than this (portfolio
+        """Target-move rules: trade once a target weight has moved by at least this (portfolio
         share) since the last trade; ``None`` for calendar / quadrant rules."""
         return {"target_move_5": 0.05, "target_move_10": 0.10}.get(self.value)
 
@@ -191,9 +210,23 @@ class DynamicConfig:
 
 
 @dataclass(frozen=True)
+class GoldRules:
+    """Gold options crossed with the grid: trend filter off/on, weight caps (1 = no cap)."""
+
+    asset: str = "GOLD"
+    trend_months: int = 10
+    filters: tuple[bool, ...] = (False,)
+    caps: tuple[float, ...] = (1.0,)
+
+    @property
+    def variants(self) -> list[tuple[bool, float]]:
+        return list(itertools.product(self.filters, self.caps))
+
+
+@dataclass(frozen=True)
 class BrownConfig:
-    region: str
-    benchmark: str
+    region: str  # Macro Quadrants region whose regime drives the allocation
+    benchmark: str  # ticker shown for the buy & hold reference
     initial_capital: float
     cost_rate: float  # share of every traded amount (brokerage + FX + spread)
     tax_rate: float  # French flat tax (PFU) on realised gains (accumulating ETFs)
@@ -208,14 +241,72 @@ class BrownConfig:
     inflation_series: str | None = None  # FRED CPI series id (display only)
     mutually_exclusive: tuple[tuple[str, str], ...] = (("GOLD", "LONG_BONDS"),)
     min_weight: float = 0.0  # a held asset never weighs less (dropped and redistributed)
+    weight_step: float = 0.0  # targets rounded to multiples of this (0 = exact weights)
+    zone: str = "United States"
+    currency: str = "USD"
+    benchmark_label: str = "S&P 500"
+    inflation_label: str = "US inflation (CPI)"
+    # Backtest series per asset key (+ BENCHMARK_COL): a ticker or a composite spec.
+    series: dict[str, SeriesSpec] = field(default_factory=dict)
+    gold: GoldRules = field(default_factory=GoldRules)
 
     @property
     def asset_keys(self) -> list[str]:
         return list(self.assets)
 
+    @property
+    def symbol(self) -> str:
+        """Currency symbol for amounts ($, €)."""
+        return CURRENCY_SYMBOLS.get(self.currency, f"{self.currency} ")
 
-def parse_brown_config(raw: Mapping) -> BrownConfig:
+    @property
+    def benchmark_name(self) -> str:
+        return f"{self.benchmark_label} (buy & hold)"
+
+    def series_of(self, key: str) -> SeriesSpec:
+        """Backtest series of an asset key (or ``BENCHMARK_COL``)."""
+        default = self.benchmark if key == BENCHMARK_COL else self.assets[key]
+        return self.series.get(key, default)
+
+
+def zone_names(raw: Mapping) -> list[str]:
+    """Zones of a raw config, the default one first."""
+    names = list(raw["zones"])
+    default = raw.get("default_zone", names[0])
+    return [default, *(z for z in names if z != default)]
+
+
+def parse_brown_config(raw: Mapping, zone: str | None = None) -> BrownConfig:
+    """Shared settings merged with one zone's assets and quadrant templates (default zone if
+    ``zone`` is None)."""
+    zone = zone or zone_names(raw)[0]
+    try:
+        zone_raw = raw["zones"][zone]
+    except KeyError as exc:
+        raise BrownConfigError(f"Unknown zone {zone!r}") from exc
+    raw = {k: v for k, v in raw.items() if k != "zones"} | dict(zone_raw)
     assets = {k: str(v["ticker"]) for k, v in raw["assets"].items()}
+    series: dict[str, SeriesSpec] = {
+        k: v["history"] for k, v in raw["assets"].items() if "history" in v
+    }
+    bench = raw["benchmark"]
+    if "asset" in bench:
+        if bench["asset"] not in assets:
+            raise BrownConfigError(f"benchmark: unknown asset {bench['asset']!r}")
+        benchmark = assets[bench["asset"]]
+        series[BENCHMARK_COL] = raw["assets"][bench["asset"]].get("history", benchmark)
+    else:
+        benchmark = str(bench["ticker"])
+        if "history" in bench:
+            series[BENCHMARK_COL] = bench["history"]
+    inflation = raw.get("inflation") or {}
+    gold_raw = raw.get("gold_rules") or {}
+    gold = GoldRules(
+        asset=str(gold_raw.get("asset", "GOLD")),
+        trend_months=int(gold_raw.get("trend_months", 10)),
+        filters=tuple(bool(f) for f in gold_raw.get("trend_filter", [False])),
+        caps=tuple(float(c) for c in gold_raw.get("caps", [1.0])),
+    )
     labels = {k: str(v.get("label", v["ticker"])) for k, v in raw["assets"].items()}
     templates: dict[Quadrant, QuadrantTemplate] = {}
     for quadrant in QUADRANTS:
@@ -254,7 +345,7 @@ def parse_brown_config(raw: Mapping) -> BrownConfig:
     )
     cfg = BrownConfig(
         region=str(raw["region"]),
-        benchmark=str(raw["benchmark"]),
+        benchmark=benchmark,
         initial_capital=float(raw["initial_capital"]),
         cost_rate=float(raw["cost_rate"]),
         tax_rate=float(raw.get("tax_rate", 0.0)),
@@ -266,17 +357,32 @@ def parse_brown_config(raw: Mapping) -> BrownConfig:
         rebalancing=rebalancing,
         classic_rebalancing=classic_rebalancing,
         dynamic=dynamic,
-        inflation_series=raw.get("inflation_series"),
+        inflation_series=inflation.get("series"),
         mutually_exclusive=tuple(tuple(pair) for pair in raw.get("mutually_exclusive", [])),
         min_weight=float(raw.get("min_weight", 0.0)),
+        weight_step=float(raw.get("weight_step", 0.0)),
+        zone=zone,
+        currency=str(raw.get("currency", "USD")).upper(),
+        benchmark_label=str(bench.get("label", benchmark)),
+        inflation_label=str(inflation.get("label", "Inflation")),
+        series=series,
+        gold=gold,
     )
     validate_config(cfg)
     return cfg
 
 
-def load_brown_config(path: Path = BROWN_CONFIG_PATH) -> BrownConfig:
+def _read_raw(path: Path) -> dict:
     with path.open(encoding="utf-8") as fh:
-        return parse_brown_config(json.load(fh))
+        return json.load(fh)
+
+
+def load_brown_config(zone: str | None = None, path: Path = BROWN_CONFIG_PATH) -> BrownConfig:
+    return parse_brown_config(_read_raw(path), zone)
+
+
+def available_zones(path: Path = BROWN_CONFIG_PATH) -> list[str]:
+    return zone_names(_read_raw(path))
 
 
 def validate_config(cfg: BrownConfig) -> None:
@@ -307,6 +413,25 @@ def validate_config(cfg: BrownConfig) -> None:
         raise BrownConfigError("priority_shares must be in (0, 1): never 100% in one sleeve")
     if not 0 <= cfg.min_weight < 0.5:
         raise BrownConfigError("min_weight must be in [0, 0.5)")
+    step = cfg.weight_step
+    if step < 0 or (step > 0 and abs(1.0 / step - round(1.0 / step)) > 1e-9):
+        raise BrownConfigError("weight_step must divide 100% (e.g. 0.05)")
+    if step > cfg.min_weight + 1e-12 and cfg.min_weight > 0:
+        raise BrownConfigError("weight_step cannot exceed min_weight")
+    gold = cfg.gold
+    if not gold.filters or not gold.caps:
+        raise BrownConfigError("gold_rules: trend_filter and caps need at least one value")
+    if not all(cfg.min_weight <= c <= 1 for c in gold.caps):
+        raise BrownConfigError("gold_rules: caps must be in [min_weight, 1]")
+    if step > 0 and not all(abs(c / step - round(c / step)) < 1e-9 for c in gold.caps):
+        raise BrownConfigError("gold_rules: caps must be multiples of weight_step")
+    if gold.trend_months < 2:
+        raise BrownConfigError("gold_rules: trend_months must be at least 2")
+    for key, spec in cfg.series.items():
+        try:
+            validate_series_spec(spec)
+        except SeriesSpecError as exc:
+            raise BrownConfigError(f"{key} history: {exc}") from exc
     if not (0 <= cfg.cost_rate < 1 and 0 <= cfg.tax_rate < 1):
         raise BrownConfigError("cost_rate and tax_rate must be in [0, 1)")
     if not cfg.rebalancing:
@@ -327,6 +452,24 @@ def validate_config(cfg: BrownConfig) -> None:
 # ---------------------------------------------------------------------------
 
 
+def round_to_step(w: np.ndarray, step: float) -> np.ndarray:
+    """Weights (rows summing to 1) rounded to multiples of ``step`` that still sum to 1:
+    floors, then the missing steps go to the largest remainders (ties: larger weight first).
+    An unheld asset never receives a step, and a held one keeps at least one step if it
+    weighed that much, so exclusions, the floor and multiple-of-step caps survive."""
+    if step <= 0:
+        return w
+    w = np.asarray(w, dtype=float)
+    units = w / step
+    floors = np.floor(units + 1e-9)
+    missing = np.rint(1.0 / step - floors.sum(axis=-1)).astype(int)
+    remainders = np.where(w > 0, np.round(units - floors, 9), -1.0)
+    order = np.lexsort((-w, -remainders), axis=-1)
+    ranks = np.argsort(order, axis=-1)
+    floors += ranks < missing[..., None]
+    return floors * step
+
+
 def corner_intensity(x: np.ndarray, y: np.ndarray, scale_pct: float) -> np.ndarray:
     """0 on an axis, -> 1 deep in a quadrant's corner: ``tanh(|x|/s) * tanh(|y|/s)``."""
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
@@ -344,9 +487,63 @@ class StrategySpec:
     share_range: tuple[float, float] = (0.0, 0.0)  # DYNAMIC: share near axes -> in corners
     scale_pct: float = 0.0  # DYNAMIC: axis distance giving tanh(1) = 76% of the move
     split: tuple[float, ...] = ()  # per quadrant: weight moved to the alternative (default 0)
+    gold_filter: bool = False  # no gold while it trades below its moving average
+    gold_cap: float = 1.0  # max portfolio weight of gold (1 = no cap)
 
     def split_of(self, qi: int) -> float:
         return self.split[qi] if self.split else 0.0
+
+    @property
+    def gold_label(self) -> str:
+        """Gold rule in words, e.g. "Trend filter · cap 40%"."""
+        trend = "Trend filter" if self.gold_filter else "No trend filter"
+        cap = f"cap {self.gold_cap:.0%}" if self.gold_cap < 1 else "no cap"
+        return f"{trend} · {cap}"
+
+    def _capped_receivers(self, cfg: BrownConfig, w: np.ndarray, q_idx: np.ndarray):
+        """Held assets that may receive redistributed weight: not a capped split asset
+        (Nasdaq x2 in an inflationary boom), not gold once at its cap."""
+        receivers = w > 0
+        keys = cfg.asset_keys
+        for qi, q in enumerate(QUADRANTS):
+            tpl = cfg.quadrants[q]
+            if tpl.split is not None and self.split_of(qi):
+                receivers[q_idx == qi, keys.index(tpl.split[1])] = False
+        if self.gold_cap < 1 and cfg.gold.asset in keys:
+            g = keys.index(cfg.gold.asset)
+            receivers[:, g] &= w[:, g] < self.gold_cap - 1e-12
+        return receivers
+
+    def apply_gold(
+        self,
+        cfg: BrownConfig,
+        w: np.ndarray,
+        q_idx: np.ndarray,
+        trend_up: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Gold above its cap, or held while its trend is down (filter on), is sold; the
+        weight goes to the other held assets pro rata (never a capped split asset)."""
+        keys = cfg.asset_keys
+        if cfg.gold.asset not in keys or (not self.gold_filter and self.gold_cap >= 1):
+            return w
+        g = keys.index(cfg.gold.asset)
+        limit = np.full(len(w), self.gold_cap)
+        if self.gold_filter and trend_up is not None:
+            limit = np.where(np.asarray(trend_up, dtype=bool), limit, 0.0)
+        excess = np.clip(w[:, g] - limit, 0.0, None)
+        if not excess.any():
+            return w
+        w = w.copy()
+        w[:, g] -= excess
+        receivers = self._capped_receivers(cfg, w, q_idx)
+        receivers[:, g] = False
+        pool = np.where(receivers, w, 0.0)
+        total = pool.sum(axis=1)
+        stuck = total <= 0  # nobody to give it to: gold keeps it
+        share = np.divide(pool, total[:, None], out=np.zeros_like(pool), where=~stuck[:, None])
+        w += excess[:, None] * share
+        w[stuck, g] += excess[stuck]
+        return w
 
     def poles(self, cfg: BrownConfig) -> tuple[np.ndarray, np.ndarray]:
         """``(P, R)`` arrays of shape ``(Q, A)`` (priority / remainder sleeve weights)."""
@@ -373,8 +570,8 @@ class StrategySpec:
     def apply_floor(self, cfg: BrownConfig, w: np.ndarray, q_idx: np.ndarray) -> np.ndarray:
         """No held asset below ``cfg.min_weight``: smaller lines are sold and their weight goes
         to the other held assets pro rata. A capped split asset (e.g. Nasdaq x2 at 10% in an
-        inflationary boom) receives nothing, so its cap holds. One pass is enough: the
-        receivers only grow."""
+        inflationary boom) or gold at its cap receives nothing, so the caps hold. One pass is
+        enough: the receivers only grow."""
         floor = cfg.min_weight
         if floor <= 0:
             return w
@@ -383,12 +580,7 @@ class StrategySpec:
             return w
         freed = np.where(small, w, 0.0).sum(axis=1, keepdims=True)
         w = np.where(small, 0.0, w)
-        receivers = w > 0
-        keys = cfg.asset_keys
-        for qi, q in enumerate(QUADRANTS):
-            tpl = cfg.quadrants[q]
-            if tpl.split is not None and self.split_of(qi):
-                receivers[q_idx == qi, keys.index(tpl.split[1])] = False
+        receivers = self._capped_receivers(cfg, w, q_idx)
         pool = np.where(receivers, w, 0.0)
         total = pool.sum(axis=1, keepdims=True)
         pool = np.where(total > 0, pool, w)  # nobody eligible: share with every held asset
@@ -402,21 +594,30 @@ class StrategySpec:
         return lo + (hi - lo) * corner_intensity(x, y, self.scale_pct)
 
     def targets(
-        self, cfg: BrownConfig, q_idx: np.ndarray, x: np.ndarray, y: np.ndarray
+        self,
+        cfg: BrownConfig,
+        q_idx: np.ndarray,
+        x: np.ndarray,
+        y: np.ndarray,
+        trend_up: np.ndarray | None = None,
     ) -> np.ndarray:
-        """``(T, A)`` target weights for each month's quadrant and coordinates."""
+        """``(T, A)`` target weights for each month's quadrant, coordinates and gold trend
+        (``trend_up`` None = trend never down)."""
         p, r = self.poles(cfg)
         share = self.priority_share(q_idx, x, y)[:, None]
         q_idx = np.asarray(q_idx)
         w = self.apply_split(cfg, share * p[q_idx] + (1.0 - share) * r[q_idx], q_idx)
-        return self.apply_floor(cfg, w, q_idx)
+        w = self.apply_gold(cfg, w, q_idx, trend_up)
+        return round_to_step(self.apply_floor(cfg, w, q_idx), cfg.weight_step)
 
     def quadrant_weights(self, cfg: BrownConfig, shares: Sequence[float]) -> np.ndarray:
-        """``(Q, A)`` weights for one priority share per quadrant."""
         p, r = self.poles(cfg)
         s = np.asarray(shares, dtype=float)[:, None]
         q_idx = np.arange(len(QUADRANTS))
-        return self.apply_floor(cfg, self.apply_split(cfg, s * p + (1.0 - s) * r, q_idx), q_idx)
+        """``(Q, A)`` weights for one priority share per quadrant (gold trend up: the cap
+        applies, the trend filter does not)."""
+        w = self.apply_gold(cfg, self.apply_split(cfg, s * p + (1.0 - s) * r, q_idx), q_idx)
+        return round_to_step(self.apply_floor(cfg, w, q_idx), cfg.weight_step)
 
     def weights(self, cfg: BrownConfig) -> np.ndarray:
         """``(Q, A)`` weights of a FIXED strategy (DYNAMIC: weights deep in the corners)."""
@@ -444,7 +645,13 @@ class StrategySpec:
             lo, hi = self.share_range
             head = f"Dynamic {lo:.0%}→{hi:.0%} (scale {self.scale_pct:g}%)"
         mix_text = f" · mix {', '.join(mixes)}" if mixes else ""
-        return f"{head}{mix_text} · {self.rebalance.label.lower()}"
+        gold = []
+        if self.gold_filter:
+            gold.append("gold trend filter")
+        if self.gold_cap < 1:
+            gold.append(f"gold ≤ {self.gold_cap:.0%}")
+        gold_text = f" · {', '.join(gold)}" if gold else ""
+        return f"{head}{mix_text}{gold_text} · {self.rebalance.label.lower()}"
 
 
 def _middle(values: Sequence[float]) -> float:
@@ -485,25 +692,28 @@ def restrict_to_observed(
 
 def strategy_grid(cfg: BrownConfig) -> list[StrategySpec]:
     """Fixed grid (priority share per quadrant) and dynamic grid (share range, scale), each
-    crossed with the mix and split options and the rebalancing rules."""
+    crossed with the mix and split options, the gold rules and the rebalancing rules."""
     combos = itertools.product(*(cfg.quadrants[q].variants for q in QUADRANTS))
     mixes = [(tuple(m for m, _ in c), tuple(s for _, s in c)) for c in combos]
+    golds = cfg.gold.variants
     specs = [
-        StrategySpec(m, reb, Weighting.FIXED, tuple(p), split=s)
+        StrategySpec(m, reb, Weighting.FIXED, tuple(p), split=s, gold_filter=f, gold_cap=c)
         for reb in cfg.rebalancing
         for p in itertools.product(*[cfg.priority_shares] * len(QUADRANTS))
         for m, s in mixes
+        for f, c in golds
     ]
     dyn = cfg.dynamic
     if dyn is not None:
         specs += [
-            StrategySpec(m, reb, Weighting.DYNAMIC, (), (lo, hi), scale, s)
+            StrategySpec(m, reb, Weighting.DYNAMIC, (), (lo, hi), scale, s, f, c)
             for reb in cfg.rebalancing
             for lo in dyn.min_shares
             for hi in dyn.max_shares
             if lo < hi
             for scale in dyn.scales_pct
             for m, s in mixes
+            for f, c in golds
         ]
     return specs
 
@@ -529,8 +739,8 @@ def rebalance_mask(rule: Rebalance, dates: pd.DatetimeIndex, q_idx: np.ndarray) 
 
 def target_move_mask(targets: np.ndarray, threshold: float) -> np.ndarray:
     """``(S, T)`` True where a strategy trades: the first month, then whenever one asset's
-    target weight is more than ``threshold`` away from the targets of the last trade (small
-    moves accumulate until they cross it)."""
+    target weight is at least ``threshold`` away from the targets of the last trade (small
+    moves accumulate until they reach it; weights move in 5-point steps once rounded)."""
     n_strat, n_months, _ = targets.shape
     mask = np.zeros((n_strat, n_months), dtype=bool)
     if not n_months:
@@ -538,7 +748,7 @@ def target_move_mask(targets: np.ndarray, threshold: float) -> np.ndarray:
     mask[:, 0] = True
     last = targets[:, 0, :]
     for t in range(1, n_months):
-        moved = np.abs(targets[:, t, :] - last).max(axis=1) > threshold + 1e-9
+        moved = np.abs(targets[:, t, :] - last).max(axis=1) >= threshold - 1e-9
         mask[:, t] = moved
         last = np.where(moved[:, None], targets[:, t, :], last)
     return mask
@@ -585,20 +795,37 @@ class BrownInputs:
     cpi: pd.Series | None = None  # monthly CPI on the same dates (display only)
 
 
+def trend_up(month_end: pd.Series, months: int) -> pd.Series:
+    """True where a month-end close is at or above the mean of the last ``months`` month-end
+    closes (itself included: the current, partial month uses the latest close). Unknown
+    (too little history) counts as up: the filter then never sells."""
+    ma = month_end.rolling(months, min_periods=months).mean()
+    return (month_end >= ma) | ma.isna()
+
+
 def align_inputs(
     total_closes: pd.DataFrame,
     ratios: pd.DataFrame,
     proxies: dict[str, str],
+    trend_asset: str | None = None,
+    trend_months: int = 10,
 ) -> BrownInputs:
     """Keep months where the regime and every price are known (start = first such
-    month-end). Months are keyed by calendar month, dated by the last trading close."""
+    month-end). Months are keyed by calendar month, dated by the last trading close. The
+    trend of ``trend_asset`` (gold) uses its whole history, before the start too."""
     closes = month_end_closes(total_closes)
     stamp = pd.Series(closes.index, index=closes.index.to_period("M"))
     closes.index = closes.index.to_period("M")
+    trend = (
+        trend_up(closes[trend_asset], trend_months)
+        if trend_asset in closes.columns
+        else pd.Series(True, index=closes.index)
+    )
     regimes = monthly_regimes(ratios)
     regimes.index = regimes.index.to_period("M")
     periods = closes.index.intersection(regimes.index)
     closes, regimes = closes.loc[periods], regimes.loc[periods]
+    regimes[TREND_COL] = trend.reindex(periods).fillna(True).astype(bool)
     complete = closes.notna().all(axis=1)
     if not complete.any():
         raise ValueError("No month with every asset price and a known regime")
@@ -620,19 +847,24 @@ def align_inputs(
     return BrownInputs(closes, regimes, daily, proxies)
 
 
+def build_asset_closes(cfg: BrownConfig, raw: pd.DataFrame) -> pd.DataFrame:
+    """Daily total-return levels per asset key (+ ``BENCHMARK_COL``) in the zone currency,
+    from raw Yahoo closes (one column per ticker): plain tickers or composite histories."""
+    keys = [*cfg.asset_keys, BENCHMARK_COL]
+    return pd.DataFrame({k: build_series(cfg.series_of(k), raw, k) for k in keys})
+
+
 def load_brown_inputs(cfg: BrownConfig) -> BrownInputs:
     """Fetch ETF total-return closes and regime proxies, align them monthly (+ CPI)."""
     macro_cfg = load_macro_config()
     resolved = resolve_region_proxies(cfg.region, macro_cfg)
     ratios = compute_ratios(resolved.closes, ma_window_days(macro_cfg))
-    tickers = tuple(dict.fromkeys([*cfg.assets.values(), cfg.benchmark]))
-
-    def frame(raw: pd.DataFrame) -> pd.DataFrame:
-        cols = {k: raw[t] for k, t in cfg.assets.items()} | {BENCHMARK_COL: raw[cfg.benchmark]}
-        return pd.DataFrame(cols)
-
-    total = frame(download_closes(tickers, "max"))
-    inputs = align_inputs(total, ratios, dict(resolved.tickers))
+    keys = [*cfg.asset_keys, BENCHMARK_COL]
+    tickers = tuple(dict.fromkeys(t for k in keys for t in spec_tickers(cfg.series_of(k))))
+    total = build_asset_closes(cfg, download_closes(tickers, "max"))
+    inputs = align_inputs(
+        total, ratios, dict(resolved.tickers), cfg.gold.asset, cfg.gold.trend_months
+    )
     if cfg.inflation_series:
         try:
             cpi = align_cpi(fetch_fred_series(cfg.inflation_series), inputs.closes.index)
@@ -769,8 +1001,8 @@ class BrownResult:
     metrics: pd.DataFrame  # one row per strategy (+ label, costs, taxes), sorted by rank
     paths: np.ndarray  # (S, T) liquidation value paths, same order as ``specs``
     winner: int  # index into ``specs`` / ``paths``
-    benchmark: pd.Series  # S&P 500 buy & hold, liquidation value in $
-    classic: pd.Series  # classic Brown 25 x 4, liquidation value in $
+    benchmark: pd.Series  # benchmark buy & hold, liquidation value (zone currency)
+    classic: pd.Series  # classic Brown 25 x 4, liquidation value (zone currency)
     reference_metrics: pd.DataFrame = field(default_factory=pd.DataFrame)
     unobserved: list[Quadrant] = field(default_factory=list)  # default weights, not optimised
     objective: Objective = Objective.CALMAR
@@ -789,16 +1021,19 @@ class BrownResult:
         return self.specs[self.winner]
 
     def inflation(self) -> pd.Series | None:
-        """Start capital grown with US CPI: the value needed to keep purchasing power."""
+        """Start capital grown with the zone's CPI: the value needed to keep purchasing power."""
         cpi = self.inputs.cpi
         if cpi is None or cpi.dropna().empty or pd.isna(cpi.iloc[0]):
             return None
-        return (cpi / cpi.iloc[0] * self.cfg.initial_capital).dropna().rename("US inflation")
+        curve = cpi / cpi.iloc[0] * self.cfg.initial_capital
+        return curve.dropna().rename(self.cfg.inflation_label)
 
-    def _regime_arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        regimes = self.inputs.regimes
-        q_idx = np.array([QUADRANTS.index(Quadrant(q)) for q in regimes["quadrant"]])
-        return q_idx, regimes[X_COL].to_numpy(float), regimes[Y_COL].to_numpy(float)
+    def _regime_arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        return regime_arrays(self.inputs.regimes)
+
+    def gold_trend_up(self) -> bool:
+        """Gold trend today (latest close vs its moving average of month-end closes)."""
+        return bool(self._regime_arrays()[3][-1])
 
     def weights_table(self) -> pd.DataFrame:
         """Winner's weights per quadrant (fractions, asset keys as columns). Dynamic winners
@@ -821,8 +1056,8 @@ class BrownResult:
 
     def allocation_history(self) -> pd.DataFrame:
         """Winner's target weights read at each month-end (labels as columns)."""
-        q_idx, x, y = self._regime_arrays()
-        w = self.winner_spec().targets(self.cfg, q_idx, x, y)
+        q_idx, x, y, trend = self._regime_arrays()
+        w = self.winner_spec().targets(self.cfg, q_idx, x, y, trend)
         return pd.DataFrame(
             w, index=self.dates, columns=[self.cfg.labels[k] for k in self.cfg.asset_keys]
         )
@@ -839,7 +1074,11 @@ class BrownResult:
         daily = self.inputs.daily_regime
         qi = np.array([QUADRANTS.index(Quadrant(daily["quadrant"]))])
         w = self.winner_spec().targets(
-            self.cfg, qi, np.array([daily[X_COL]]), np.array([daily[Y_COL]])
+            self.cfg,
+            qi,
+            np.array([daily[X_COL]]),
+            np.array([daily[Y_COL]]),
+            np.array([self.gold_trend_up()]),
         )[0]
         rows = [
             {"asset": self.cfg.labels[k], "ticker": self.cfg.assets[k], "weight_pct": w[i] * 100}
@@ -847,11 +1086,28 @@ class BrownResult:
         ]
         return pd.DataFrame(rows).sort_values("weight_pct", ascending=False, ignore_index=True)
 
+    def best_by_gold_rule(self) -> pd.DataFrame:
+        """Best strategy (by rank) for each gold rule (trend filter x cap)."""
+        m = self.metrics
+        best = m.loc[m.groupby("gold_rule", sort=False)["rank"].idxmin()]
+        return best.sort_values("rank", ignore_index=True)
+
     def best_by_rule(self) -> pd.DataFrame:
         """Best strategy (by rank) for each weighting type x rebalancing rule."""
         m = self.metrics
         best = m.loc[m.groupby(["weighting", "rebalancing"], sort=False)["rank"].idxmin()]
         return best.sort_values("rank", ignore_index=True)
+
+
+def regime_arrays(regimes: pd.DataFrame) -> tuple[np.ndarray, ...]:
+    """Quadrant index, X, Y and gold trend (True when missing) per month-end."""
+    q_idx = np.array([QUADRANTS.index(Quadrant(q)) for q in regimes["quadrant"]])
+    trend = (
+        regimes[TREND_COL].to_numpy(bool)
+        if TREND_COL in regimes
+        else np.ones(len(regimes), dtype=bool)
+    )
+    return q_idx, regimes[X_COL].to_numpy(float), regimes[Y_COL].to_numpy(float), trend
 
 
 def run_brown(
@@ -868,9 +1124,7 @@ def run_brown(
     if n < 13:
         raise ValueError("Need at least 13 month-ends of aligned data")
     dates = pd.DatetimeIndex(closes.index)
-    regimes = inputs.regimes
-    q_idx = np.array([QUADRANTS.index(Quadrant(q)) for q in regimes["quadrant"]])
-    x, y = regimes[X_COL].to_numpy(float), regimes[Y_COL].to_numpy(float)
+    q_idx, x, y, trend = regime_arrays(inputs.regimes)
     returns = monthly_returns(inputs, cfg.asset_keys)
 
     observed = {int(i) for i in q_idx[:-1]}  # regimes that actually drove a month
@@ -879,30 +1133,33 @@ def run_brown(
     costs, taxes = np.zeros(len(specs)), np.zeros(len(specs))
     for rule in dict.fromkeys(s.rebalance for s in specs):
         members = [i for i, s in enumerate(specs) if s.rebalance is rule]
-        targets = np.stack([specs[i].targets(cfg, q_idx, x, y) for i in members])
-        out = simulate(
-            targets,
-            trade_mask(rule, dates, q_idx, targets),
-            returns,
-            cfg.cost_rate,
-            cfg.tax_rate,
-        )
-        paths[members], costs[members], taxes[members] = out.paths, out.costs, out.taxes
+        for start in range(0, len(members), SIM_CHUNK):
+            part = members[start : start + SIM_CHUNK]
+            targets = np.stack([specs[i].targets(cfg, q_idx, x, y, trend) for i in part])
+            out = simulate(
+                targets,
+                trade_mask(rule, dates, q_idx, targets),
+                returns,
+                cfg.cost_rate,
+                cfg.tax_rate,
+            )
+            paths[part], costs[part], taxes[part] = out.paths, out.costs, out.taxes
 
     has_cash = "CASH" in cfg.asset_keys
     cash = returns[:, cfg.asset_keys.index("CASH")] if has_cash else np.zeros(n - 1)
     metrics = path_metrics(paths, dates, cash)
-    metrics["costs_usd"] = costs * cfg.initial_capital
-    metrics["taxes_usd"] = taxes * cfg.initial_capital
+    metrics["costs"] = costs * cfg.initial_capital
+    metrics["taxes"] = taxes * cfg.initial_capital
     metrics.insert(0, "strategy", [s.label(cfg) for s in specs])
     metrics.insert(1, "weighting", [s.weighting.label for s in specs])
     metrics.insert(2, "rebalancing", [s.rebalance.label for s in specs])
+    metrics.insert(3, "gold_rule", [s.gold_label for s in specs])
     order = metrics.sort_values(objective.sort_columns, ascending=False, kind="stable").index
     winner = int(order[0])
     metrics = metrics.loc[order].reset_index(names="id")
     metrics.insert(1, "rank", np.arange(1, len(metrics) + 1))
 
-    # References: S&P 500 bought once and held; classic Brown 25x4 on its own rebalancing.
+    # References: benchmark bought once and held; classic Brown 25x4 on its own rebalancing.
     bench_returns = monthly_returns(inputs, [BENCHMARK_COL])
     buy_once = np.zeros(n, dtype=bool)
     buy_once[0] = True
@@ -916,9 +1173,9 @@ def run_brown(
         cfg.tax_rate,
     )
     refs = path_metrics(np.vstack([paths[winner], bench.paths[0], classic.paths[0]]), dates, cash)
-    refs["costs_usd"] = np.r_[costs[winner], bench.costs, classic.costs] * cfg.initial_capital
-    refs["taxes_usd"] = np.r_[taxes[winner], bench.taxes, classic.taxes] * cfg.initial_capital
-    refs.index = ["Enhanced Brown (winner)", "S&P 500 (buy & hold)", "Classic Brown 25x4"]
+    refs["costs"] = np.r_[costs[winner], bench.costs, classic.costs] * cfg.initial_capital
+    refs["taxes"] = np.r_[taxes[winner], bench.taxes, classic.taxes] * cfg.initial_capital
+    refs.index = [WINNER_NAME, cfg.benchmark_name, CLASSIC_NAME]
     unobserved = [q for qi, q in enumerate(QUADRANTS) if qi not in observed]
     return BrownResult(
         cfg,
@@ -927,7 +1184,7 @@ def run_brown(
         metrics,
         paths,
         winner,
-        pd.Series(bench.paths[0] * cfg.initial_capital, index=dates, name="S&P 500"),
+        pd.Series(bench.paths[0] * cfg.initial_capital, index=dates, name=cfg.benchmark_label),
         pd.Series(classic.paths[0] * cfg.initial_capital, index=dates, name="Classic Brown"),
         refs,
         unobserved,

@@ -1,5 +1,5 @@
 {
-  "_comment": "Gave-Darcet quadrant proxies (finance.ipynb method). X (growth) = Equities / Oil, Y (inflation) = Gold / Bonds, both measured as % deviation from a 7-year moving average. Each role lists candidate Yahoo tickers in priority order; the first one with enough history AND whose Yahoo quote currency equals the region's `currency` is used. No FX conversion: every ticker of a region must be quoted in the same currency (candidates in another currency are rejected).",
+  "_comment": "Gave-Darcet quadrant proxies (finance.ipynb method). X (growth) = Equities / Oil, Y (inflation) = Gold / Bonds, both measured as % deviation from a 7-year moving average. Each role lists candidate Yahoo tickers in priority order; the first one with enough history AND whose Yahoo quote currency equals the region's `currency` is used. No FX conversion: every ticker of a region must be quoted in the same currency (candidates in another currency are rejected). A candidate may also be a composite series (src/data/composite.py): {\"blend\": {ticker: weight}} for weighted daily returns, {\"splice\": [older, newer]} to chain a long-history proxy into a younger ETF; every leg must be quoted in the region currency.",
   "moving_average_years": 7,
   "trading_days_per_year": 252,
   "regions": {
@@ -24,13 +24,13 @@
       }
     },
     "Global": {
-      "description": "Global market (MSCI ACWI / World), all proxies quoted in USD.",
+      "description": "Global market, all proxies quoted in USD. Long-history composites start the 7-year moving average in 2000: world equities = 50% S&P 500 + 50% Vanguard Total International Stock (VGTSX, since 1996) until the MSCI ACWI ETF lists (2008); world government bonds = 40% US Treasuries (VFITX) + 60% PIMCO International Bond USD-hedged (PFORX), hedged so that currency swings do not move the inflation axis.",
       "currency": "USD",
       "proxies": {
-        "Equities": ["ACWI", "URTH"],
-        "Oil": ["USO", "CL=F"],
-        "Gold": ["GLD", "GC=F"],
-        "Bonds": ["IGOV", "TLT"]
+        "Equities": [{"splice": [{"blend": {"SPY": 0.5, "VGTSX": 0.5}}, "ACWI"]}, "ACWI", "URTH"],
+        "Oil": ["CL=F", "USO"],
+        "Gold": ["GC=F", "GLD"],
+        "Bonds": [{"blend": {"VFITX": 0.4, "PFORX": 0.6}}, "BNDX", "IGOV"]
       }
     }
   },

@@ -1,54 +1,132 @@
 {
-  "_comment": "Enhanced Brown Portfolio: quadrant-driven ETF allocation (Gave-Darcet regime of the Macro Quadrants tab). Each quadrant has a 'priority' sleeve (one asset, or a two-asset mix whose first-asset share varies over 'mix_options') taking 'priority_shares' of the portfolio; the rest goes to the 'remainder' sleeve with fixed relative weights. Assets listed in 'avoid' must never be held in that quadrant, and gold and long bonds are never held together. Every combination of priority share (per quadrant, or coordinate-driven: see 'dynamic'), mix option and rebalancing rule is simulated after trading costs ('cost_rate' of the traded amount) and French flat tax ('tax_rate' on realised gains only: ETFs treated as accumulating; values shown as if liquidated); the winner (max Calmar) gives the recommended allocation. Optional 'split' {asset, into, options}: portfolio weight moved from 'asset' to 'into' (each option is a grid value, capped by what 'asset' holds), e.g. at most 10% Nasdaq-100 x2 taken from the S&P 500 in an inflationary boom.",
-  "region": "United States",
+  "_comment": "Enhanced Brown Portfolio: quadrant-driven ETF allocation (Gave-Darcet regime of the Macro Quadrants tab), one portfolio per zone (shared settings at the top, zone-specific assets and templates under 'zones'). Each quadrant has a 'priority' sleeve (one asset, or a two-asset mix whose first-asset share varies over 'mix_options') taking 'priority_shares' of the portfolio; the rest goes to the 'remainder' sleeve with fixed relative weights. Assets listed in 'avoid' must never be held in that quadrant, and gold and long bonds are never held together. Target weights are rounded to multiples of 'weight_step' (5%) so the allocation is easy to apply. Every combination of priority share (per quadrant, or coordinate-driven: see 'dynamic'), mix option and rebalancing rule is simulated after trading costs ('cost_rate' of the traded amount) and French flat tax ('tax_rate' on realised gains only: ETFs treated as accumulating; values shown as if liquidated); the winner (max Calmar) gives the recommended allocation. Optional 'split' {asset, into, options}: portfolio weight moved from 'asset' to 'into' (each option is a grid value, capped by what 'asset' holds), e.g. at most 10% Nasdaq-100 x2 taken from the S&P 500 in an inflationary boom. An asset's optional 'history' is a composite series (src/data/composite.py) used by the backtest before its 'ticker' existed or to express it in the zone currency.",
+  "default_zone": "United States",
   "min_weight": 0.05,
-  "benchmark": "SPY",
+  "weight_step": 0.05,
   "initial_capital": 10000,
   "cost_rate": 0.005,
   "tax_rate": 0.314,
   "rebalancing": ["monthly", "quarterly", "yearly", "on_change", "target_move_5", "target_move_10"],
   "classic_brown_rebalancing": "yearly",
-  "inflation_series": "CPIAUCSL",
   "priority_shares": [0.4, 0.55, 0.7, 0.85],
+  "gold_rules": {
+    "_comment": "Gold options crossed with the whole grid, so the backtest decides: 'trend_filter' false/true (true = no gold while its month-end close is below the mean of its last 'trend_months' month-end closes) and 'caps' on gold's portfolio weight (1 = no cap). The weight taken from gold goes to the other held assets pro rata.",
+    "asset": "GOLD",
+    "trend_months": 10,
+    "trend_filter": [false, true],
+    "caps": [1.0, 0.4]
+  },
   "dynamic": {
     "_comment": "Coordinate-driven weighting: the priority share moves from min_share (point near an axis) to max_share (deep in the quadrant's corner). Corner intensity = tanh(|X| / scale) * tanh(|Y| / scale), X and Y being the Macro Quadrants tab's % deviations from the 7-year moving average.",
     "min_shares": [0.3, 0.45],
     "max_shares": [0.7, 0.85],
     "scales_pct": [10, 20, 30]
   },
-  "assets": {
-    "NDX2X": {"ticker": "QLD", "label": "Nasdaq-100 x2 (QLD)"},
-    "SPX": {"ticker": "SPY", "label": "S&P 500 (SPY)"},
-    "GOLD": {"ticker": "GLD", "label": "Gold (GLD)"},
-    "LONG_BONDS": {"ticker": "IEF", "label": "US Treasuries 10y (IEF)"},
-    "ENERGY": {"ticker": "IXC", "label": "MSCI World Energy (IXC)"},
-    "CASH": {"ticker": "BIL", "label": "T-Bills 1-3M (BIL)"}
-  },
-  "mutually_exclusive": [["GOLD", "LONG_BONDS"]],
-  "quadrants": {
-    "Disinflationary Boom": {
-      "priority": ["NDX2X"],
-      "remainder": {"SPX": 0.6, "LONG_BONDS": 0.4},
-      "avoid": ["GOLD", "CASH", "ENERGY"]
+  "zones": {
+    "United States": {
+      "description": "US ETFs in dollars; regime read on the United States proxies.",
+      "region": "United States",
+      "currency": "USD",
+      "benchmark": {"ticker": "SPY", "label": "S&P 500"},
+      "inflation": {"series": "CPIAUCSL", "label": "US inflation (CPI)"},
+      "assets": {
+        "NDX2X": {"ticker": "QLD", "label": "Nasdaq-100 x2 (QLD)"},
+        "SPX": {"ticker": "SPY", "label": "S&P 500 (SPY)"},
+        "GOLD": {"ticker": "GLD", "label": "Gold (GLD)"},
+        "LONG_BONDS": {"ticker": "IEF", "label": "US Treasuries 10y (IEF)"},
+        "ENERGY": {"ticker": "IXC", "label": "MSCI World Energy (IXC)"},
+        "CASH": {"ticker": "BIL", "label": "T-Bills 1-3M (BIL)"}
+      },
+      "mutually_exclusive": [["GOLD", "LONG_BONDS"]],
+      "quadrants": {
+        "Disinflationary Boom": {
+          "priority": ["NDX2X"],
+          "remainder": {"SPX": 0.6, "LONG_BONDS": 0.4},
+          "avoid": ["GOLD", "CASH", "ENERGY"]
+        },
+        "Inflationary Boom": {
+          "priority": ["GOLD", "SPX"],
+          "split": {"asset": "SPX", "into": "NDX2X", "options": [0, 0.05, 0.1]},
+          "mix_options": [0.3, 0.5, 0.7],
+          "remainder": {"ENERGY": 0.7, "CASH": 0.3},
+          "avoid": ["LONG_BONDS"]
+        },
+        "Inflationary Bust": {
+          "priority": ["ENERGY", "CASH"],
+          "mix_options": [0.3, 0.5, 0.7],
+          "remainder": {"GOLD": 1.0},
+          "avoid": ["LONG_BONDS", "NDX2X"]
+        },
+        "Deflationary Bust": {
+          "priority": ["LONG_BONDS"],
+          "remainder": {"CASH": 0.6, "SPX": 0.4},
+          "avoid": ["GOLD", "NDX2X", "ENERGY"]
+        }
+      },
+      "classic_brown": {"SPX": 0.25, "LONG_BONDS": 0.25, "GOLD": 0.25, "CASH": 0.25}
     },
-    "Inflationary Boom": {
-      "priority": ["GOLD", "SPX"],
-      "split": {"asset": "SPX", "into": "NDX2X", "options": [0, 0.05, 0.1]},
-      "mix_options": [0.3, 0.5, 0.7],
-      "remainder": {"ENERGY": 0.7, "CASH": 0.3},
-      "avoid": ["LONG_BONDS"]
-    },
-    "Inflationary Bust": {
-      "priority": ["ENERGY", "CASH"],
-      "mix_options": [0.3, 0.5, 0.7],
-      "remainder": {"GOLD": 1.0},
-      "avoid": ["LONG_BONDS", "NDX2X"]
-    },
-    "Deflationary Bust": {
-      "priority": ["LONG_BONDS"],
-      "remainder": {"CASH": 0.6, "SPX": 0.4},
-      "avoid": ["GOLD", "NDX2X", "ENERGY"]
+    "Global (EUR)": {
+      "description": "UCITS ETFs bought in euros by a French investor; regime read on the Global proxies. Before each ETF was listed, the backtest uses its USD proxy converted at EUR/USD (bonds: USD-hedged proxy made EUR-hedged with the euro minus dollar short-rate gap, XEON.DE vs BIL). Starts in January 2008 (first euro overnight-rate fund on Yahoo).",
+      "region": "Global",
+      "currency": "EUR",
+      "benchmark": {"asset": "EQUITY", "label": "MSCI ACWI"},
+      "inflation": {"series": "CP0000EZ19M086NEST", "label": "Euro area inflation (HICP)"},
+      "assets": {
+        "EQUITY": {
+          "ticker": "IUSQ.DE",
+          "label": "World equities, MSCI ACWI (IUSQ)",
+          "history": {"splice": [
+            {"convert": {"blend": {"SPY": 0.5, "VGTSX": 0.5}}, "fx": "EURUSD=X"},
+            {"convert": "ACWI", "fx": "EURUSD=X"},
+            "IUSQ.DE"
+          ]}
+        },
+        "GOLD": {
+          "ticker": "4GLD.DE",
+          "label": "Gold in EUR (4GLD)",
+          "history": {"splice": [{"convert": "GLD", "fx": "EURUSD=X"}, "4GLD.DE"]}
+        },
+        "LONG_BONDS": {
+          "ticker": "DBZB.DE",
+          "label": "World govt bonds, EUR hedged (DBZB)",
+          "history": {"splice": [
+            {"hedge": {"blend": {"VFITX": 0.4, "PFORX": 0.6}}, "receive": "XEON.DE", "pay": "BIL"},
+            "DBZB.DE"
+          ]}
+        },
+        "ENERGY": {
+          "ticker": "XDW0.DE",
+          "label": "MSCI World Energy (XDW0)",
+          "history": {"splice": [{"convert": "IXC", "fx": "EURUSD=X"}, "XDW0.DE"]}
+        },
+        "CASH": {"ticker": "XEON.DE", "label": "EUR overnight rate (XEON)"}
+      },
+      "mutually_exclusive": [["GOLD", "LONG_BONDS"]],
+      "quadrants": {
+        "Disinflationary Boom": {
+          "priority": ["EQUITY"],
+          "remainder": {"LONG_BONDS": 1.0},
+          "avoid": ["GOLD", "CASH", "ENERGY"]
+        },
+        "Inflationary Boom": {
+          "priority": ["GOLD", "EQUITY"],
+          "mix_options": [0.3, 0.5, 0.7],
+          "remainder": {"ENERGY": 0.7, "CASH": 0.3},
+          "avoid": ["LONG_BONDS"]
+        },
+        "Inflationary Bust": {
+          "priority": ["ENERGY", "CASH"],
+          "mix_options": [0.3, 0.5, 0.7],
+          "remainder": {"GOLD": 1.0},
+          "avoid": ["LONG_BONDS"]
+        },
+        "Deflationary Bust": {
+          "priority": ["LONG_BONDS"],
+          "remainder": {"CASH": 0.6, "EQUITY": 0.4},
+          "avoid": ["GOLD", "ENERGY"]
+        }
+      },
+      "classic_brown": {"EQUITY": 0.25, "LONG_BONDS": 0.25, "GOLD": 0.25, "CASH": 0.25}
     }
-  },
-  "classic_brown": {"SPX": 0.25, "LONG_BONDS": 0.25, "GOLD": 0.25, "CASH": 0.25}
+  }
 }

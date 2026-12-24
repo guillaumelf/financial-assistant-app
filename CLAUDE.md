@@ -2,7 +2,7 @@
 
 ## Project Overview
 This project industrializes an exploratory Jupyter Notebook (`finance.ipynb`) into a clean, modular, production-ready **Streamlit** web application for equity decision support.
-All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**, with two approved exceptions: US CPI from **FRED** (public CSV, no API key), which Yahoo does not provide — used only to draw the inflation curve of the Enhanced Brown Portfolio; and historical US financial statements from **SEC EDGAR** (XBRL API, no key, `SEC_USER_AGENT` name + e-mail required by the SEC, set by the user in the git-ignored dotenv file) — used only to rebuild point-in-time Quality Scores and the past S&P 100 for the Stock Picking backtest (Yahoo keeps ~4 years of statements; without `SEC_USER_AGENT` the tab falls back to Yahoo). The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
+All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**, with two approved exceptions: US CPI and euro-area HICP from **FRED** (public CSV, no API key), which Yahoo does not provide — used only to draw the inflation curves of the Enhanced Brown Portfolio; and historical US financial statements from **SEC EDGAR** (XBRL API, no key, `SEC_USER_AGENT` name + e-mail required by the SEC, set by the user in the git-ignored dotenv file) — used only to rebuild point-in-time Quality Scores and the past S&P 100 for the Stock Picking backtest (Yahoo keeps ~4 years of statements; without `SEC_USER_AGENT` the tab falls back to Yahoo). The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
 
 The project environment, dependencies, and command execution are managed strictly with **`uv`** (`pyproject.toml` + `uv.lock`). Do not use raw `pip`, `venv`, or `requirements.txt`.
 
@@ -11,7 +11,7 @@ The application consists of five core analytical views and an interactive, tool-
 2. **Valuation & Market Timing Screener** (Opportunity Score table and multi-period Linear Regression Channel plots).
 3. **Stock Picking Quality/Value** (monthly DCA backtest without hindsight: the point-in-time top 20 S&P 100 stocks by Quality Score bought only below their 3-year regression channel's -1/-2 std band once the RSI turns back above 30, sold when their Quality Score falls below 60, vs. an S&P 500 DCA, with Interactive Brokers fees and French flat tax; strategy editable by the user and the agent).
 4. **Macro Economic Quadrants** (Charles Gave & Didier Darcet 4-quadrant framework using Yahoo Finance market ratios across selectable regions).
-5. **Enhanced Brown Portfolio** (quadrant-driven ETF allocation: thousands of weightings and rebalancing rules simulated since ~2007 after costs and French flat tax, compared with the S&P 500; the best Calmar ratio gives today's recommended allocation).
+5. **Enhanced Brown Portfolio** (quadrant-driven ETF allocation, United States (USD) or Global (EUR, UCITS ETFs): thousands of weightings and rebalancing rules simulated since ~2007-2008 after costs and French flat tax, compared with the S&P 500 / MSCI ACWI; the best Calmar ratio gives today's recommended allocation, in 5% steps).
 6. **Sidebar AI Agent** (OpenRouter cloud models by default with automatic fallback to local Ollama, dynamic model selection, tool calling to query live ticker/macro data, web research through an MCP web-search server, and context-aware interpretation of current screeners).
 
 ---
@@ -43,13 +43,14 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   ├── watchlists.json             # Custom watchlist (ported from finance.ipynb) + fallback index lists
 │   ├── macro_proxies.json          # Yahoo Finance tickers per region for Gave-Darcet quadrants
 │   ├── stock_picking.json          # Stock Picking: default quality pool, signal rules, IBKR fees
-│   ├── brown_portfolio.json        # Enhanced Brown Portfolio: ETFs, quadrant templates, weight grid
+│   ├── brown_portfolio.json        # Enhanced Brown Portfolio: shared grid + one section per zone
 │   ├── mcp_servers.json            # MCP servers exposed to the agent (DuckDuckGo web search by default)
 │   └── llm_providers.json          # Default provider, OpenRouter default/fallback models, limits
 ├── src/
 │   ├── data/
 │   │   ├── yf_client.py            # Cached yfinance fetchers, batching/retry logic, MultiIndex cleanup
-│   │   ├── fred_client.py          # Cached FRED CSV fetcher (US CPI only)
+│   │   ├── fred_client.py          # Cached FRED CSV fetcher (US CPI, euro-area HICP)
+│   │   ├── composite.py            # Composite series: blend, splice, EUR conversion, FX hedge
 │   │   ├── sec_client.py           # SEC EDGAR XBRL facts & share-count frames (throttled, disk cache)
 │   │   ├── index_history.py        # Point-in-time S&P 500 membership (Wikipedia list + changes)
 │   │   ├── universes.py            # Auto-fetchers for S&P 100 & Euro Stoxx 50 + Personal Watchlist
@@ -92,6 +93,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
     ├── test_stock_picking.py       # Stock picking engine (signals, IBKR fees, DCA) & charts
     ├── test_quality_history.py     # Point-in-time scores, S&P history, sell rule, settings
     ├── test_brown*.py               # Brown engine & charts (synthetic markets)
+    ├── test_composite.py           # Composite series (blend, splice, FX, hedge, bad ticks)
     └── test_agent_*.py             # Agent tools, Ollama loop & MCP client (offline fakes)
 ```
 
@@ -164,7 +166,7 @@ Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadra
 - **Regional Yahoo Finance Proxies (configurable in `config/macro_proxies.json`):**
   - *United States:* Equities = `SPY` (or `^GSPC`), Oil = `CL=F` (WTI front-month future, tracks the oil price without USO's roll costs; fallback `USO`), Gold = `GC=F` (fallback `GLD`), Sovereign Bonds = `VFITX` (Vanguard Intermediate-Term Treasury fund, since 1991; fallback `IEF`). These long-history proxies start the quadrant (7-year MA) in 2007, so the Enhanced Brown backtest covers 2008.
   - *Eurozone:* Equities = `^STOXX50E` (or `FEZ` / `EZU`), Sovereign Bonds = European Govt Bond ETF available on Yahoo (e.g., `IBGL.L` / `XGLE.DE` with clean fallback), Gold in EUR = `GC=F` adjusted by `EURUSD=X`.
-  - *Global:* Equities = `ACWI` / `URTH`, Bonds = `IGOV` / `TLT`, Gold = `GC=F`.
+  - *Global:* Equities = 50% `SPY` + 50% `VGTSX` spliced into `ACWI` (composite, so the 7-year MA starts in 2007), Oil = `CL=F`, Gold = `GC=F`, Bonds = 40% `VFITX` + 60% `PFORX` (USD-hedged world government bonds). A proxy may be a composite series (`src/data/composite.py`: blend / splice of same-currency tickers).
 - **The 4 Quadrants & Asset Allocation Guidance:**
   1. **Disinflationary Boom** (Growth `+`, Inflation `-`) -> Structural bull market: Growth & Quality Equities.
   2. **Inflationary Boom** (Growth `+`, Inflation `+`) -> Cyclical Equities, Value, Commodities, Industrial Producers.
@@ -175,15 +177,18 @@ Implement a Yahoo Finance market-price-based version of the Gave-Darcet 4-quadra
   - Time-series subplots of the two underlying ratios vs. their moving averages, plus a concise summary card stating the **Current Regime** and favored asset classes.
 
 ### 5. Tab 5 — Enhanced Brown Portfolio (`brown.py` & `tab_brown.py`)
-Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each) made regime-aware with the Gave-Darcet quadrant of Tab 4 (United States proxies, read point-in-time at each month-end; window from ~2007, incl. the 2008 crisis).
-- **Assets (USD ETFs, `config/brown_portfolio.json`):** Nasdaq-100 x2 (`QLD`), S&P 500 (`SPY`), Gold (`GLD`), US Treasuries 7-10y (`IEF`, the 10-year note), MSCI World Energy (`IXC`), T-Bills (`BIL`).
+Harry Browne's Permanent Portfolio (stocks / long bonds / gold / cash, 25% each) made regime-aware with the Gave-Darcet quadrant of Tab 4 (read point-in-time at each month-end; window from ~2007, incl. the 2008 crisis). A **zone selector** picks one of two portfolios (`config/brown_portfolio.json`: shared grid + one section per zone):
+- **United States (default, USD):** United States regime; Nasdaq-100 x2 (`QLD`), S&P 500 (`SPY`), Gold (`GLD`), US Treasuries 7-10y (`IEF`, the 10-year note), MSCI World Energy (`IXC`), T-Bills (`BIL`); benchmark S&P 500; US CPI.
+- **Global (EUR):** Global regime; UCITS ETFs bought in euros on Xetra — MSCI ACWI (`IUSQ.DE`), world government bonds hedged in EUR (`DBZB.DE`), gold (`4GLD.DE`), MSCI World Energy (`XDW0.DE`), euro overnight rate (`XEON.DE`) as cash; **no Nasdaq x2**; benchmark MSCI ACWI in EUR; euro-area HICP. Before an ETF was listed the backtest chains its proxy's returns (`history` composite: USD funds converted at `EURUSD=X`; the USD-hedged bond blend 40% `VFITX` + 60% `PFORX` made EUR-hedged with the `XEON.DE` − `BIL` short-rate gap); starts January 2008 (first euro cash fund on Yahoo). One-day bad ticks (a jump undone the next day, e.g. `EURUSD=X` in 2008) are ignored. The same templates as the US version, the Nasdaq x2 sleeve replaced by world equities (disinflationary boom: priority equities + hedged bonds).
 - **User rules (hard constraints, validated at config load and in tests):**
   - Never gold and long bonds at the same time; never 100% in one asset; never less than 5% on a held asset (`min_weight`: smaller lines are dropped and their weight is redistributed pro rata to the other held assets, except a capped Nasdaq x2).
+  - Every target weight is a multiple of 5% (`weight_step`; largest-remainder rounding after the floor, so the allocation is easy to apply; exclusions, floor and caps survive the rounding).
+- **Gold rules (`gold_rules`, crossed with the whole grid so the backtest decides):** optional **trend filter** (no gold while its month-end close is below the mean of its last 10 month-end closes, whole gold history, read point-in-time like the quadrant) and gold **cap** (none / 40% of the portfolio; a 25% cap was tested and lost in both zones, so it was dropped); gold taken out goes to the other held assets pro rata (never to a capped Nasdaq x2; gold at its cap gets nothing from the floor). The UI compares the best strategy of each gold rule and states today's gold trend.
   - Disinflationary boom → priority Nasdaq-100 x2 (+ S&P 500 / long bonds), no cash, no gold.
   - Inflationary boom → priority Gold / equities mix, equities = S&P 500 with at most 10% of the portfolio in Nasdaq-100 x2 (taken from the S&P 500; 0/5/10% tested by the grid) (+ energy, a little cash), no long bonds.
   - Inflationary bust → priority World Energy / T-bills mix (+ gold), no long bonds, no Nasdaq x2.
   - Deflationary bust → priority long bonds (+ cash, a little S&P 500), no gold, no Nasdaq x2, no energy.
-- **Strategy grid:** each quadrant has a priority sleeve and a remainder sleeve (fixed relative weights). Two weighting types: *fixed* (priority share per quadrant in {40, 55, 70, 85}%) and *dynamic* (the share grows from a minimum {30, 45}% near the axes to a maximum {70, 85}% deep in the quadrant's corner, corner intensity = `tanh(|X|/s)·tanh(|Y|/s)`, s in {10, 20, 30}%). Both are crossed with the two-asset priority splits ({30, 50, 70}% first asset), the inflationary-boom Nasdaq-100 x2 weight ({0, 5, 10}% of the portfolio, capped at 10%) and the rebalancing rule (every month, every 3 months at calendar quarter-ends, once a year in December, on quadrant change, or when one asset's target weight has moved more than 5 / 10 points of the portfolio since the last trade — small moves accumulate). Quadrants never observed in the window keep the middle grid value (identical paths are not duplicated).
+- **Strategy grid:** each quadrant has a priority sleeve and a remainder sleeve (fixed relative weights). Two weighting types: *fixed* (priority share per quadrant in {40, 55, 70, 85}%) and *dynamic* (the share grows from a minimum {30, 45}% near the axes to a maximum {70, 85}% deep in the quadrant's corner, corner intensity = `tanh(|X|/s)·tanh(|Y|/s)`, s in {10, 20, 30}%). Both are crossed with the two-asset priority splits ({30, 50, 70}% first asset), the inflationary-boom Nasdaq-100 x2 weight ({0, 5, 10}% of the portfolio, capped at 10%) and the rebalancing rule (every month, every 3 months at calendar quarter-ends, once a year in December, on quadrant change, or when one asset's target weight has moved by 5 / 10 points of the portfolio or more since the last trade — small moves accumulate). Quadrants never observed in the window keep the middle grid value (identical paths are not duplicated).
 - **Backtest (French CTO):** the regime read at month-end *t* sets the targets for month *t+1*; trades only on the rule's rebalancing dates, paying a cost on every traded amount (UI slider, default 0.5%: brokerage + FX + spread). French flat tax (UI slider, default 31.4%) on realised gains only — ETFs are treated as accumulating, so dividends are reinvested in the fund and nothing is taxed before a sale (average cost basis, losses carried forward). Values are liquidation values (tax on unrealised gains deducted) for strategies and references alike; vectorised over all strategies.
 - **Selection:** winner = max **Calmar** (CAGR / |max drawdown|) by default, or max **CAGR** (UI choice), in-sample (the UI states it overstates future returns). References: S&P 500 bought once and held, classic Brown 25x4 rebalanced once a year.
 - **UI:** tax and cost sliders; today's quadrant + target allocation (winner weights for the latest daily quadrant and coordinates, assets to avoid, winning rule and next trade date), scorecard vs S&P 500 (incl. costs and taxes paid), value/drawdown/regime-strip chart (with US inflation as a dashed purchasing-power curve; omitted if FRED is unreachable), best strategy per weighting type x rebalancing rule, winner weights by quadrant (dynamic: near the axes vs in the corner), strategy cloud (CAGR vs max drawdown, coloured by Calmar, shape = weighting type).

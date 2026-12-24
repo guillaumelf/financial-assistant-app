@@ -14,11 +14,19 @@ from src.analytics import brown as b
 from src.analytics.macro_quadrants import X_COL, Y_COL, Quadrant
 
 RAW = json.loads(b.BROWN_CONFIG_PATH.read_text(encoding="utf-8"))
-CFG = b.parse_brown_config(RAW)
+ZONES = b.zone_names(RAW)
+SHIPPED = {zone: b.parse_brown_config(RAW, zone) for zone in ZONES}
+US = SHIPPED["United States"]
+GLOBAL = SHIPPED["Global (EUR)"]
+# The weight maths below is checked on exact weights; the 5% rounding has its own tests.
+CFG = dataclasses.replace(US, weight_step=0.0)
 FRICTIONLESS = dataclasses.replace(CFG, cost_rate=0.0, tax_rate=0.0)
 Q = list(b.QUADRANTS)
-N_MIX = 27  # 3 gold/equity splits x 3 Nasdaq x2 weights x 3 energy/T-bills splits
-N_RULES = 6  # month, quarter, year, quadrant change, target move > 5 / > 10 pts
+# Mix x split combinations: US = 3 gold/equity splits x 3 Nasdaq x2 weights x 3 energy/cash
+# splits; Global = no Nasdaq x2.
+N_MIX = {"United States": 27, "Global (EUR)": 9}
+N_RULES = 6  # month, quarter, year, quadrant change, target move >= 5 / >= 10 pts
+N_GOLD = 4  # gold trend filter off / on x caps none / 40%
 
 
 # ---------------------------------------------------------------------------
@@ -26,34 +34,48 @@ N_RULES = 6  # month, quarter, year, quadrant change, target move > 5 / > 10 pts
 # ---------------------------------------------------------------------------
 
 
-def all_weight_sets(spec: b.StrategySpec) -> np.ndarray:
+def all_weight_sets(spec: b.StrategySpec, cfg: b.BrownConfig = CFG) -> np.ndarray:
     if spec.weighting is b.Weighting.FIXED:
-        return spec.weights(CFG)[None]
-    lo, hi = spec.share_range  # weights are linear in the share: both ends cover the range
-    return np.stack([spec.quadrant_weights(CFG, [s] * 4) for s in (lo, hi)])
+        return spec.weights(cfg)[None]
+    lo, hi = spec.share_range  # exact weights are linear in the share: both ends + a sweep
+    return np.stack([spec.quadrant_weights(cfg, [s] * 4) for s in np.linspace(lo, hi, 12)])
 
 
 IBOOM = list(Q).index(Quadrant.INFLATIONARY_BOOM)
 
 
-def test_shipped_config_respects_every_rule_for_every_grid_point():
-    gold, bonds = CFG.asset_keys.index("GOLD"), CFG.asset_keys.index("LONG_BONDS")
-    grid = b.strategy_grid(CFG)
+def us_quadrants(raw: dict) -> dict:
+    return raw["zones"]["United States"]["quadrants"]
+
+
+@pytest.mark.parametrize("zone", ZONES)
+def test_shipped_config_respects_every_rule_for_every_grid_point(zone):
+    cfg = SHIPPED[zone]  # rounded to 5% steps, as simulated
+    keys = cfg.asset_keys
+    gold, bonds = keys.index("GOLD"), keys.index("LONG_BONDS")
+    grid = b.strategy_grid(cfg)
     fixed = [s for s in grid if s.weighting is b.Weighting.FIXED]
     dynamic = [s for s in grid if s.weighting is b.Weighting.DYNAMIC]
-    assert len(fixed) == 4**4 * N_MIX * N_RULES  # shares^quadrants x mixes x rebalancing rules
-    assert len(dynamic) == 2 * 2 * 3 * N_MIX * N_RULES  # min x max x scale x mixes x rules
-    for spec in grid:
-        for w in all_weight_sets(spec):
+    n_mix = N_MIX[zone]
+    # shares^quadrants x mixes x gold rules x rebalancing rules
+    assert len(fixed) == 4**4 * n_mix * N_GOLD * N_RULES
+    assert len(dynamic) == 2 * 2 * 3 * n_mix * N_GOLD * N_RULES  # min x max x scale x ...
+    # Weights do not depend on the rebalancing rule: check each weight set once.
+    unique = dict.fromkeys(dataclasses.replace(s, rebalance=b.Rebalance.MONTHLY) for s in grid)
+    for spec in unique:
+        for w in all_weight_sets(spec, cfg):
             assert np.allclose(w.sum(axis=1), 1.0)
             assert (w >= 0).all() and (w < 1).all()  # never 100% in one asset
+            assert np.allclose(w / 0.05, np.round(w / 0.05))  # multiples of 5%
             assert not ((w[:, gold] > 0) & (w[:, bonds] > 0)).any()  # never gold AND bonds
             held = w[w > 0]
-            assert (held >= CFG.min_weight - 1e-9).all()  # never less than 5% on a held asset
-            assert w[IBOOM, CFG.asset_keys.index("NDX2X")] <= 0.10 + 1e-9  # Nasdaq x2 cap
+            assert (held >= cfg.min_weight - 1e-9).all()  # never less than 5% on a held asset
+            if "NDX2X" in keys:
+                assert w[IBOOM, keys.index("NDX2X")] <= 0.10 + 1e-9  # Nasdaq x2 cap
+            assert (w[:, gold] <= spec.gold_cap + 1e-9).all()  # gold cap
             for qi, quadrant in enumerate(Q):
-                for asset in CFG.quadrants[quadrant].avoid:
-                    assert w[qi, CFG.asset_keys.index(asset)] == 0.0
+                for asset in cfg.quadrants[quadrant].avoid:
+                    assert w[qi, keys.index(asset)] == 0.0
 
 
 def test_quadrant_priorities_match_the_user_rules():
@@ -71,43 +93,55 @@ def test_quadrant_priorities_match_the_user_rules():
     ("mutate", "message"),
     [
         (
-            lambda r: r["quadrants"]["Inflationary Boom"]["remainder"].update({"LONG_BONDS": 0.0}),
+            lambda r: us_quadrants(r)["Inflationary Boom"]["remainder"].update({"LONG_BONDS": 0.0}),
             "avoided",
         ),
         (
-            lambda r: r["quadrants"]["Deflationary Bust"].update(
+            lambda r: us_quadrants(r)["Deflationary Bust"].update(
                 {"avoid": ["NDX2X", "ENERGY"], "remainder": {"CASH": 0.5, "GOLD": 0.5}}
             ),
             "cannot be held together",
         ),
         (
-            lambda r: r["quadrants"]["Deflationary Bust"]["remainder"].update({"CASH": 0.9}),
+            lambda r: us_quadrants(r)["Deflationary Bust"]["remainder"].update({"CASH": 0.9}),
             "sum to 1",
         ),
         (
-            lambda r: r["quadrants"]["Disinflationary Boom"].update({"priority": ["XYZ"]}),
+            lambda r: us_quadrants(r)["Disinflationary Boom"].update({"priority": ["XYZ"]}),
             "unknown assets",
         ),
         (lambda r: r.update({"priority_shares": [0.5, 1.0]}), "never 100%"),
         (lambda r: r.update({"tax_rate": 1.2}), "tax_rate"),
         (lambda r: r.update({"rebalancing": ["weekly"]}), "rebalancing"),
         (lambda r: r["dynamic"].update({"min_shares": [0.9]}), "min_share below"),
+        (lambda r: r.update({"weight_step": 0.03}), "weight_step"),
+        (lambda r: r.update({"weight_step": 0.1}), "cannot exceed min_weight"),
+        (
+            lambda r: r["zones"]["Global (EUR)"]["assets"]["GOLD"].update(
+                {"history": {"blend": {"GLD": 0.5}}}
+            ),
+            "GOLD history",
+        ),
+        (lambda r: r["zones"]["Global (EUR)"].update({"benchmark": {"asset": "X"}}), "benchmark"),
     ],
 )
 def test_invalid_configs_are_rejected(mutate, message):
     raw = copy.deepcopy(RAW)
     mutate(raw)
     with pytest.raises(b.BrownConfigError, match=message):
-        b.parse_brown_config(raw)
+        for zone in ZONES:
+            b.parse_brown_config(raw, zone)
 
 
 def test_restrict_to_observed_collapses_unvisited_quadrants():
+    n_mix = N_MIX["United States"]
     grid = b.strategy_grid(CFG)
     kept = b.restrict_to_observed(grid, CFG, observed={0, 1, 2})  # deflationary bust unseen
     fixed = [s for s in kept if s.weighting is b.Weighting.FIXED]
-    assert len(fixed) == 4**3 * N_MIX * N_RULES
+    assert len(fixed) == 4**3 * n_mix * N_GOLD * N_RULES
     assert {s.priority[3] for s in fixed} == {b.default_spec_values(CFG)[0][3]}
-    assert len(kept) - len(fixed) == 2 * 2 * 3 * N_MIX * N_RULES  # dynamic: nothing to collapse
+    # Dynamic: nothing to collapse.
+    assert len(kept) - len(fixed) == 2 * 2 * 3 * n_mix * N_GOLD * N_RULES
     # Inflationary bust unseen too: its energy/T-bills split collapses to the middle value.
     kept = b.restrict_to_observed(grid, CFG, observed={0, 1})
     assert {s.mix[2] for s in kept} == {0.5}
@@ -177,7 +211,7 @@ def test_rebalance_masks():
         b.rebalance_mask(b.Rebalance.TARGET_MOVE_5, dates, q)
 
 
-def test_target_move_mask_trades_once_a_target_has_moved_past_the_threshold():
+def test_target_move_mask_trades_once_a_target_has_moved_by_the_threshold():
     # One asset's target, month by month: small moves accumulate since the last trade.
     gold = [0.40, 0.43, 0.46, 0.47, 0.29, 0.33, 0.33]
     targets = np.array([[[g, 1 - g] for g in gold]])  # (1, T, 2)
@@ -186,8 +220,10 @@ def test_target_move_mask_trades_once_a_target_has_moved_past_the_threshold():
     # 5 pts: 0.46 is 6 pts from 0.40 -> trade; 0.29 is 17 pts from 0.46 -> trade; 0.33 is 4.
     assert list(np.flatnonzero(five[0])) == [0, 2, 4]
     assert list(np.flatnonzero(ten[0])) == [0, 4]  # 0.47 is only 7 pts from 0.40
-    exactly = np.array([[[0.40, 0.60], [0.45, 0.55]]])
-    assert list(b.target_move_mask(exactly, 0.05)[0]) == [True, False]  # "more than" 5 pts
+    exactly = np.array([[[0.40, 0.60], [0.45, 0.55], [0.40, 0.60]]])
+    # "at least" 5 pts: rounded weights move in 5-point steps, one step is enough.
+    assert list(b.target_move_mask(exactly, 0.05)[0]) == [True, True, True]
+    assert list(b.target_move_mask(exactly, 0.10)[0]) == [True, False, False]
     assert b.Rebalance.TARGET_MOVE_10.threshold == 0.10
     assert b.Rebalance.MONTHLY.threshold is None
 
@@ -318,13 +354,15 @@ def synthetic_inputs(
     quadrants: list[Quadrant],
     asset_returns: dict[str, list[float]],
     xy: tuple[float, float] = (-10.0, 10.0),
+    keys: list[str] | None = None,
+    bench: str = "SPX",
 ) -> b.BrownInputs:
     dates = pd.date_range("2015-01-31", periods=len(quadrants), freq="ME")
     closes = pd.DataFrame(index=dates)
-    for key in CFG.asset_keys:
+    for key in keys or CFG.asset_keys:
         r = asset_returns.get(key, [0.0] * (len(dates) - 1))
         closes[key] = 100 * np.cumprod([1.0, *(1 + np.array(r))])
-    closes[b.BENCHMARK_COL] = closes["SPX"]
+    closes[b.BENCHMARK_COL] = closes[bench]
     regimes = pd.DataFrame(
         {
             X_COL: [15.0 * SIGNS[q][0] for q in quadrants],
@@ -358,14 +396,15 @@ def market() -> b.BrownInputs:
 def test_run_brown_ranks_by_calmar_and_recommends_for_todays_quadrant(market):
     res = b.run_brown(CFG, market)
     assert res.unobserved == [Quadrant.INFLATIONARY_BOOM, Quadrant.DEFLATIONARY_BUST]
-    fixed = 4 * 4 * 3 * N_RULES  # D-Boom share x I-Bust share x I-Bust mix x rebalancing rules
-    dynamic = 2 * 2 * 3 * 3 * N_RULES  # min x max x scale x I-Bust mix x rebalancing rules
+    # D-Boom share x I-Bust share x I-Bust mix x gold rules x rebalancing rules
+    fixed = 4 * 4 * 3 * N_GOLD * N_RULES
+    dynamic = 2 * 2 * 3 * 3 * N_GOLD * N_RULES  # min x max x scale x I-Bust mix x ...
     assert len(res.specs) == fixed + dynamic
     top = res.metrics.iloc[0]
     assert top["id"] == res.winner and top["rank"] == 1
     assert (res.metrics["calmar"].diff().dropna() <= 1e-12).all()  # sorted by Calmar
     assert res.equity().iloc[0] == CFG.initial_capital
-    assert (res.metrics[["costs_usd", "taxes_usd"]] >= 0).all().all()
+    assert (res.metrics[["costs", "taxes"]] >= 0).all().all()
     reco = res.recommendation().set_index("ticker")["weight_pct"]
     assert reco.sum() == pytest.approx(100.0)
     assert reco["IEF"] == 0.0 and reco["QLD"] == 0.0  # avoided in an inflationary bust
@@ -539,3 +578,182 @@ def test_floor_applies_month_by_month_to_dynamic_weights():
     w = spec.targets(CFG, q_idx, np.array([0.1, 20.0, 60.0]), np.array([0.1, 20.0, 60.0]))
     held = w[w > 0]
     assert (held >= 0.05 - 1e-12).all() and np.allclose(w.sum(axis=1), 1.0)
+
+
+# ---------------------------------------------------------------------------
+# 5% rounding & zones
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("weights", "expected"),
+    [
+        ([0.255, 0.595, 0.105, 0.045], [0.25, 0.60, 0.10, 0.05]),
+        ([0.3725, 0.2775, 0.35, 0.0], [0.35, 0.30, 0.35, 0.0]),
+        ([0.425, 0.425, 0.15, 0.0], [0.45, 0.40, 0.15, 0.0]),  # tie: first listed wins
+        ([0.10, 0.65, 0.25, 0.0], [0.10, 0.65, 0.25, 0.0]),  # already on the grid
+    ],
+)
+def test_round_to_step_keeps_the_total_and_unheld_assets(weights, expected):
+    rounded = b.round_to_step(np.array([weights]), 0.05)[0]
+    assert rounded == pytest.approx(expected)
+    assert rounded.sum() == pytest.approx(1.0)
+
+
+def test_round_to_step_is_vectorised_and_optional():
+    w = np.array([[0.62, 0.38, 0.0], [0.0, 0.07, 0.93]])
+    assert b.round_to_step(w, 0.05) == pytest.approx(np.array([[0.6, 0.4, 0.0], [0.0, 0.05, 0.95]]))
+    assert b.round_to_step(w, 0.0) is w
+
+
+def test_shipped_targets_move_in_5pct_steps(market):
+    spec = b.StrategySpec(
+        (1.0, 0.5, 0.3, 1.0), weighting=b.Weighting.DYNAMIC, share_range=(0.3, 0.85), scale_pct=20
+    )
+    res = b.run_brown(US, market, [spec])
+    reco = res.recommendation()["weight_pct"].to_numpy()
+    assert reco == pytest.approx(np.round(reco / 5) * 5) and reco.sum() == pytest.approx(100)
+    hist = res.allocation_history().to_numpy()
+    assert np.allclose(hist / 0.05, np.round(hist / 0.05))
+
+
+def test_zones_are_listed_default_first_and_unknown_zones_fail():
+    assert ZONES[0] == RAW["default_zone"] == "United States"
+    assert b.available_zones() == ZONES
+    with pytest.raises(b.BrownConfigError, match="Unknown zone"):
+        b.parse_brown_config(RAW, "Mars")
+
+
+def test_global_zone_is_a_euro_portfolio_without_leverage():
+    assert GLOBAL.region == "Global" and GLOBAL.currency == "EUR" and GLOBAL.symbol == "€"
+    assert "NDX2X" not in GLOBAL.assets
+    assert all(t.endswith(".DE") for t in GLOBAL.assets.values())  # UCITS, euro listings
+    assert GLOBAL.benchmark == GLOBAL.assets["EQUITY"]
+    assert GLOBAL.benchmark_name == "MSCI ACWI (buy & hold)"
+    # The benchmark shares the equity sleeve's spliced history; cash is a plain ticker.
+    assert GLOBAL.series_of(b.BENCHMARK_COL) == GLOBAL.series_of("EQUITY")
+    assert GLOBAL.series_of("CASH") == "XEON.DE"
+    assert GLOBAL.inflation_series and GLOBAL.inflation_series != US.inflation_series
+    assert US.series_of("SPX") == "SPY" and US.benchmark_name == "S&P 500 (buy & hold)"
+
+
+def test_build_asset_closes_follows_each_series_spec():
+    days = pd.bdate_range("2024-01-01", periods=4)
+    raw = pd.DataFrame(
+        {"A": [10.0, 11.0, 12.1, 13.31], "FX": [1.0, 1.0, 1.1, 1.1], "C": 100.0}, index=days
+    )
+    cfg = dataclasses.replace(
+        CFG,
+        assets={"EQ": "A", "CASH": "C"},
+        benchmark="A",
+        series={"EQ": {"convert": "A", "fx": "FX"}},
+    )
+    closes = b.build_asset_closes(cfg, raw)
+    assert list(closes.columns) == ["EQ", "CASH", b.BENCHMARK_COL]
+    assert closes["EQ"].tolist() == pytest.approx([10.0, 11.0, 11.0, 12.1])  # in the zone ccy
+    assert closes[b.BENCHMARK_COL].tolist() == pytest.approx(raw["A"].tolist())
+
+
+def test_global_zone_runs_end_to_end_on_synthetic_prices():
+    n = 30
+    quadrants = [Quadrant.INFLATIONARY_BOOM] * 15 + [Quadrant.DEFLATIONARY_BUST] * 15
+    rng = np.random.default_rng(7)
+    returns = {k: list(rng.normal(0.004, 0.02, n - 1)) for k in GLOBAL.asset_keys}
+    inputs = synthetic_inputs(quadrants, returns, keys=GLOBAL.asset_keys, bench="EQUITY")
+    res = b.run_brown(GLOBAL, inputs)
+    assert list(res.reference_metrics.index) == [
+        "Enhanced Brown (winner)",
+        "MSCI ACWI (buy & hold)",
+        "Classic Brown 25x4",
+    ]
+    reco = res.recommendation().set_index("ticker")["weight_pct"]
+    assert reco["DBZB.DE"] == 0.0  # avoided in an inflationary bust (today's quadrant)
+    assert reco.sum() == pytest.approx(100.0)
+
+
+# ---------------------------------------------------------------------------
+# Gold rules: trend filter & cap (tested by the grid)
+# ---------------------------------------------------------------------------
+
+
+def test_trend_up_compares_with_the_moving_average_of_month_end_closes():
+    closes = pd.Series([10.0, 11.0, 12.0, 9.0, 13.0])
+    assert b.trend_up(closes, 3).tolist() == [True, True, True, False, True]  # 9 < 10.67
+
+
+def iboom_weights(**gold) -> dict[str, float]:
+    spec = b.StrategySpec((1.0, 0.7, 0.3, 1.0), priority=(0.85,) * 4, **gold)
+    return dict(zip(CFG.asset_keys, spec.weights(CFG)[IBOOM], strict=True))
+
+
+def test_gold_cap_moves_the_excess_to_the_other_held_assets_pro_rata():
+    free = iboom_weights()  # 85% x 70% = 59.5% gold
+    capped = iboom_weights(gold_cap=0.25)
+    assert free["GOLD"] > 0.5 and capped["GOLD"] == pytest.approx(0.25)
+    others = [k for k in CFG.asset_keys if k != "GOLD" and free[k] > 0]
+    ratio = {k: capped[k] / free[k] for k in others}
+    assert len(set(np.round(list(ratio.values()), 9))) == 1  # same growth for every line
+    assert sum(capped.values()) == pytest.approx(1.0)
+    assert capped["LONG_BONDS"] == 0.0  # never gold and bonds: bonds were not held
+
+
+def test_trend_filter_sells_gold_only_while_its_trend_is_down():
+    spec = b.StrategySpec((1.0, 0.7, 0.3, 1.0), priority=(0.85,) * 4, gold_filter=True)
+    q_idx = np.full(2, IBOOM)
+    w = spec.targets(CFG, q_idx, np.zeros(2), np.zeros(2), np.array([True, False]))
+    gold = CFG.asset_keys.index("GOLD")
+    assert w[0, gold] > 0.5 and w[1, gold] == 0.0
+    assert np.allclose(w.sum(axis=1), 1.0)
+    unfiltered = dataclasses.replace(spec, gold_filter=False)
+    assert unfiltered.targets(CFG, q_idx, np.zeros(2), np.zeros(2), np.array([True, False]))[
+        1, gold
+    ] == pytest.approx(w[0, gold])
+
+
+def test_gold_rules_keep_the_nasdaq_cap_and_the_floor():
+    s = [0.0] * 4
+    s[IBOOM] = 0.10
+    spec = b.StrategySpec((1.0, 0.3, 0.3, 1.0), priority=(0.85,) * 4, split=tuple(s), gold_cap=0.25)
+    w = dict(zip(CFG.asset_keys, spec.weights(US)[IBOOM], strict=True))  # rounded
+    assert w["NDX2X"] == pytest.approx(0.10) and w["GOLD"] <= 0.25 + 1e-9
+    assert all(v == 0 or v >= 0.05 - 1e-9 for v in w.values())
+    assert sum(w.values()) == pytest.approx(1.0)
+
+
+def test_gold_at_its_cap_receives_nothing_from_the_floor():
+    # I-Bust: 30% priority (energy 30% / cash 70%) -> energy 9%, cash 21%, gold 70% capped
+    # at 40%; a dropped line's weight must not push gold back above its cap.
+    spec = b.StrategySpec((1.0, 0.5, 0.3, 1.0), priority=(0.3,) * 4, gold_cap=0.4)
+    qi = Q.index(Quadrant.INFLATIONARY_BUST)
+    w = dict(zip(CFG.asset_keys, spec.weights(CFG)[qi], strict=True))
+    assert w["GOLD"] == pytest.approx(0.4) and sum(w.values()) == pytest.approx(1.0)
+
+
+def test_gold_rule_labels_and_grid():
+    spec = b.StrategySpec((1.0, 0.5, 0.5, 1.0), priority=(0.4,) * 4, gold_filter=True, gold_cap=0.4)
+    assert spec.gold_label == "Trend filter · cap 40%"
+    assert spec.label().endswith("· gold trend filter, gold ≤ 40% · every month")
+    assert b.StrategySpec((1.0,) * 4, priority=(0.4,) * 4).gold_label == "No trend filter · no cap"
+    assert set(US.gold.variants) == {(f, c) for f in (False, True) for c in (1.0, 0.4)}
+
+
+def test_align_inputs_reads_the_gold_trend_on_its_whole_history():
+    days = pd.bdate_range("2023-01-01", "2024-06-15")
+    n = len(days)
+    cols = [*CFG.asset_keys, b.BENCHMARK_COL]
+    total = pd.DataFrame({k: np.linspace(100, 120, n) for k in cols}, index=days)
+    total["GOLD"] = np.r_[np.linspace(100, 200, n - 60), np.linspace(200, 120, 60)]
+    ratios = pd.DataFrame({X_COL: 5.0, Y_COL: 3.0}, index=days[days >= "2024-01-01"])
+    inputs = b.align_inputs(total, ratios, {}, "GOLD", 10)
+    trend = inputs.regimes[b.TREND_COL]
+    assert inputs.closes.index[0] == pd.Timestamp("2024-01-31")
+    assert trend.iloc[0]  # the 10-month mean uses 2023 closes, before the start
+    assert not trend.iloc[-1]  # gold fell below its mean
+
+
+def test_run_brown_reports_every_gold_rule(market):
+    res = b.run_brown(CFG, market)
+    best = res.best_by_gold_rule()
+    assert len(best) == N_GOLD and best["rank"].iloc[0] == 1
+    assert set(best["gold_rule"]) == {s.gold_label for s in res.specs}
+    assert isinstance(res.gold_trend_up(), bool)
