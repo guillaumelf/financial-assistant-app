@@ -259,13 +259,19 @@ def fetch_trading_history(ticker: str) -> pd.DataFrame:
     return _naive_index(out).sort_index()
 
 
-@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
-def download_closes(tickers: tuple[str, ...], period: str = "max") -> pd.DataFrame:
-    """Batch-download daily adjusted closes for several tickers (one column per ticker).
+MISSING_RETRIES = 2  # extra downloads of the tickers Yahoo returned empty
 
-    ``tickers`` is a tuple so the call is hashable for caching. Columns for tickers
-    Yahoo could not serve are entirely NaN.
-    """
+
+class IncompleteDownloadError(Exception):
+    """Some tickers came back empty (Yahoo rate limiting returns no data, not an error).
+    Raised inside the cached function so the partial frame is never cached."""
+
+    def __init__(self, closes: pd.DataFrame, missing: list[str]) -> None:
+        super().__init__(f"No Yahoo data for {missing}")
+        self.closes, self.missing = closes, missing
+
+
+def _download_once(tickers: tuple[str, ...], period: str) -> pd.DataFrame:
     raw = with_retry(
         lambda: yf.download(
             list(tickers),
@@ -280,15 +286,65 @@ def download_closes(tickers: tuple[str, ...], period: str = "max") -> pd.DataFra
     return _naive_index(closes).sort_index()
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def fetch_quote_currency(ticker: str) -> str | None:
-    """ISO currency in which Yahoo quotes the ticker (e.g. ``"USD"``, ``"EUR"``)."""
+def _missing(closes: pd.DataFrame, tickers: Iterable[str]) -> list[str]:
+    return [t for t in tickers if t not in closes.columns or closes[t].isna().all()]
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+def _download_complete(tickers: tuple[str, ...], period: str) -> pd.DataFrame:
+    """Download, then download again (with backoff) the tickers that came back empty;
+    raise :class:`IncompleteDownloadError` if some are still empty (not cached)."""
+    closes = _download_once(tickers, period)
+    for attempt in range(MISSING_RETRIES):
+        missing = _missing(closes, tickers)
+        if not missing:
+            return closes
+        delay = 1.0 * 2**attempt
+        logger.warning("Yahoo returned no data for %s, retry in %.0fs", missing, delay)
+        time.sleep(delay)
+        again = _download_once(tuple(missing), period)
+        closes = closes.drop(columns=missing).join(again, how="outer")
+        closes = closes.reindex(columns=list(tickers)).sort_index()
+    missing = _missing(closes, tickers)
+    if missing:
+        raise IncompleteDownloadError(closes, missing)
+    return closes
+
+
+def download_closes(tickers: tuple[str, ...], period: str = "max") -> pd.DataFrame:
+    """Batch-download daily adjusted closes for several tickers (one column per ticker).
+
+    ``tickers`` is a tuple so the call is hashable for caching. Columns for tickers
+    Yahoo could not serve are entirely NaN; such incomplete results are retried and never
+    cached, so a temporary Yahoo block does not stick for the cache lifetime.
+    """
     try:
-        currency = fetch_info(ticker).get("currency")
-    except TICKER_ERRORS as exc:
+        return _download_complete(tickers, period)
+    except IncompleteDownloadError as exc:
+        logger.warning("Incomplete Yahoo download (not cached): %s", exc)
+        return exc.closes
+
+
+class _UnknownCurrencyError(Exception):
+    """No currency in Yahoo's answer: not cached, retried on the next call."""
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _quote_currency(ticker: str) -> str:
+    currency = fetch_info(ticker).get("currency")
+    if not currency:
+        raise _UnknownCurrencyError(ticker)
+    return str(currency).upper()
+
+
+def fetch_quote_currency(ticker: str) -> str | None:
+    """ISO currency in which Yahoo quotes the ticker (e.g. ``"USD"``, ``"EUR"``); ``None``
+    when Yahoo cannot tell (failures are not cached)."""
+    try:
+        return _quote_currency(ticker)
+    except (_UnknownCurrencyError, *TICKER_ERRORS) as exc:
         logger.warning("Could not read quote currency for %s: %s", ticker, exc)
         return None
-    return str(currency).upper() if currency else None
 
 
 # ---------------------------------------------------------------------------

@@ -268,7 +268,7 @@ def render() -> None:
         horizontal=True,
         key=ZONE_KEY,
         format_func=lambda z: {
-            "United States": "🇺🇸 United States — US ETFs in USD (incl. Nasdaq-100 x2)",
+            "United States": "🗽 United States — US ETFs in USD (incl. Nasdaq-100 x2)",
             "Global (EUR)": "🌍 Global — UCITS ETFs in EUR (world equities, hedged world bonds)",
         }.get(z, z),
         help="United States: the regime and every asset are American, values in dollars. "
