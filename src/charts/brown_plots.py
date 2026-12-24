@@ -15,16 +15,16 @@ from src.charts import theme as t
 ASSET_COLORS = {
     "NDX2X": "#6f42c1",  # purple: leveraged growth
     "SPX": "#1f77b4",  # blue: broad equities
+    "EQUITY": "#1f77b4",  # blue: broad equities (world)
     "GOLD": "#d4a017",  # gold
     "LONG_BONDS": "#0e8a8a",  # teal: duration
     "ENERGY": "#e67e22",  # orange: energy
     "CASH": "#8c959f",  # gray: T-bills
 }
-SERIES_COLORS = {
-    "Enhanced Brown (winner)": "#2e7d32",
-    "S&P 500": t.TREND_BLUE,
-    "Classic Brown 25x4": "#b58900",
-}
+# Reference roles: the winner, the zone's equity benchmark, the classic Brown.
+WINNER_COLOR = "#2e7d32"
+BENCHMARK_COLOR = t.TREND_BLUE
+CLASSIC_COLOR = "#b58900"
 # Thicker than the app default: three overlapping paths must stay readable.
 VALUE_WIDTH = 3.5
 DRAWDOWN_WIDTH = 2.5
@@ -48,8 +48,10 @@ def _legend_below(fig: go.Figure, y: float, bottom: int) -> None:
 
 
 def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
-    """Value of $initial (winner vs S&P 500 vs classic Brown, with US inflation as the
-    purchasing-power yardstick), drawdowns, quadrant strip."""
+    """Value of the initial capital (winner vs benchmark vs classic Brown, with the zone's
+    inflation as the purchasing-power yardstick), drawdowns, quadrant strip."""
+    cfg = result.cfg
+    sym = cfg.symbol
     fig = make_subplots(
         rows=3,
         cols=1,
@@ -57,25 +59,24 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
         row_heights=[0.6, 0.25, 0.15],
         vertical_spacing=0.04,
         subplot_titles=(
-            "Value if liquidated ($): after trading costs and French flat tax",
+            f"Value if liquidated ({sym}): after trading costs and French flat tax",
             "Drawdown (%)",
             "Macro quadrant (month-end)",
         ),
     )
     series = {
-        "Enhanced Brown (winner)": result.equity(),
-        "S&P 500": result.benchmark,
-        "Classic Brown 25x4": result.classic,
+        b.WINNER_NAME: (result.equity(), WINNER_COLOR),
+        cfg.benchmark_label: (result.benchmark, BENCHMARK_COLOR),
+        b.CLASSIC_NAME: (result.classic, CLASSIC_COLOR),
     }
-    for name, values in series.items():
-        color = SERIES_COLORS[name]
+    for name, (values, color) in series.items():
         fig.add_scatter(
             x=values.index,
             y=values,
             name=name,
             legendgroup=name,
             line={"color": color, "width": VALUE_WIDTH},
-            hovertemplate=f"{name}: $%{{y:,.0f}}<extra></extra>",
+            hovertemplate=f"{name}: {sym}%{{y:,.0f}}<extra></extra>",
             row=1,
             col=1,
         )
@@ -97,9 +98,9 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
         fig.add_scatter(
             x=inflation.index,
             y=inflation,
-            name="US inflation (CPI)",
+            name=cfg.inflation_label,
             line={"color": INFLATION_COLOR, "width": VALUE_WIDTH - 1, "dash": "dash"},
-            hovertemplate="Inflation: $%{y:,.0f}<extra></extra>",
+            hovertemplate=f"Inflation: {sym}%{{y:,.0f}}<extra></extra>",
             row=1,
             col=1,
         )
@@ -117,10 +118,10 @@ def plot_equity_drawdown_regimes(result: b.BrownResult) -> go.Figure:
             row=3,
             col=1,
         )
-    t.base_layout(fig, "Enhanced Brown Portfolio vs S&P 500", height=780)
+    t.base_layout(fig, f"Enhanced Brown Portfolio vs {cfg.benchmark_label}", height=780)
     fig.update_layout(bargap=0, barmode="overlay")
     _legend_below(fig, y=-0.05, bottom=90)
-    fig.update_yaxes(tickprefix="$", tickformat=",.0f", row=1, col=1)
+    fig.update_yaxes(tickprefix=sym, tickformat=",.0f", row=1, col=1)
     fig.update_yaxes(ticksuffix="%", row=2, col=1)
     fig.update_yaxes(visible=False, showgrid=False, range=[0, 1], row=3, col=1)
     for annotation in fig.layout.annotations:
@@ -141,11 +142,12 @@ def plot_strategy_cloud(result: b.BrownResult) -> go.Figure:
         part = m[m["weighting"] == weighting.label]
         if part.empty:
             continue
-        fig.add_scatter(
+        add = fig.add_scattergl  # WebGL: tens of thousands of points stay fluid
+        add(
             x=part["max_drawdown_pct"],
             y=part["cagr_pct"],
             mode="markers",
-            name=f"{weighting.label} ({len(part)})",
+            name=f"{weighting.label} ({len(part):,})",
             marker={
                 "size": 8,
                 "symbol": symbol,
@@ -165,9 +167,9 @@ def plot_strategy_cloud(result: b.BrownResult) -> go.Figure:
         )
     refs = result.reference_metrics
     markers = {
-        "Enhanced Brown (winner)": ("star", 20, SERIES_COLORS["Enhanced Brown (winner)"]),
-        "S&P 500 (buy & hold)": ("diamond", 15, SERIES_COLORS["S&P 500"]),
-        "Classic Brown 25x4": ("square", 13, SERIES_COLORS["Classic Brown 25x4"]),
+        b.WINNER_NAME: ("star", 20, WINNER_COLOR),
+        result.cfg.benchmark_name: ("diamond", 15, BENCHMARK_COLOR),
+        b.CLASSIC_NAME: ("square", 13, CLASSIC_COLOR),
     }
     for name, (symbol, size, color) in markers.items():
         row = refs.loc[name]

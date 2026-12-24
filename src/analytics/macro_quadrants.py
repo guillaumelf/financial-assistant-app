@@ -6,7 +6,9 @@ Method (``finance.ipynb``, kept strictly):
 * Inflation axis (Y) = Gold / Bonds,   as % deviation from its 7-year moving average.
 
 Currency rule: every proxy of a region must be quoted in the region's currency. No FX
-conversion is ever applied; candidates quoted in another currency are rejected.
+conversion is ever applied; candidates quoted in another currency are rejected. A candidate
+may be a composite series (``src.data.composite``: blend / splice of same-currency tickers),
+e.g. US + international stocks before the ACWI ETF existed.
 """
 
 from __future__ import annotations
@@ -21,6 +23,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.data.composite import (
+    SeriesSpec,
+    build_series,
+    describe,
+    priced_tickers,
+    spec_tickers,
+)
 from src.data.yf_client import download_closes, fetch_quote_currency
 
 logger = logging.getLogger(__name__)
@@ -75,9 +84,9 @@ def classify_quadrant(x_growth: float, y_inflation: float) -> Quadrant:
 class ResolvedProxies:
     region: str
     currency: str
-    tickers: dict[str, str]  # role -> ticker
+    tickers: dict[str, str]  # role -> ticker (or composite series description)
     closes: pd.DataFrame  # columns = ROLES, aligned daily closes
-    rejected: dict[str, str] = field(default_factory=dict)  # ticker -> reason
+    rejected: dict[str, str] = field(default_factory=dict)  # proxy -> reason
 
 
 def resolve_region_proxies(
@@ -87,8 +96,9 @@ def resolve_region_proxies(
     currency_lookup: Callable[[str], str | None] = fetch_quote_currency,
     closes_loader: Callable[[tuple[str, ...], str], pd.DataFrame] = download_closes,
 ) -> ResolvedProxies:
-    """Pick, for each role, the first candidate quoted in the region currency with enough
-    history (>= MA window + 1 year). Raise :class:`MacroDataError` if a role has none."""
+    """Pick, for each role, the first candidate (ticker or composite series) quoted in the
+    region currency with enough history (>= MA window + 1 year). Raise
+    :class:`MacroDataError` if a role has none."""
     config = config or load_macro_config()
     try:
         spec = config["regions"][region]
@@ -98,31 +108,36 @@ def resolve_region_proxies(
     min_rows = ma_window_days(config) + int(config.get("trading_days_per_year", 252))
 
     candidates = {role: list(spec["proxies"][role]) for role in ROLES}
-    all_tickers = tuple(dict.fromkeys(t for tickers in candidates.values() for t in tickers))
+    all_tickers = tuple(
+        dict.fromkeys(t for specs in candidates.values() for s in specs for t in spec_tickers(s))
+    )
     raw = closes_loader(all_tickers, "max")
 
     chosen: dict[str, str] = {}
+    series: dict[str, pd.Series] = {}
     rejected: dict[str, str] = {}
-    for role, tickers in candidates.items():
-        for ticker in tickers:
-            quote_ccy = currency_lookup(ticker)
-            if quote_ccy != currency:
-                rejected[ticker] = f"quoted in {quote_ccy or 'unknown currency'}, need {currency}"
+    for role, specs in candidates.items():
+        for proxy in specs:
+            name = describe(proxy)
+            reason = _currency_mismatch(proxy, currency, currency_lookup)
+            if reason:
+                rejected[name] = reason
                 continue
-            n_rows = int(raw[ticker].notna().sum()) if ticker in raw.columns else 0
+            built = build_series(proxy, raw, name)
+            n_rows = int(built.notna().sum())
             if n_rows < min_rows:
-                rejected[ticker] = f"only {n_rows} daily closes (< {min_rows})"
+                rejected[name] = f"only {n_rows} daily closes (< {min_rows})"
                 continue
-            chosen[role] = ticker
+            chosen[role], series[role] = name, built
             break
         else:
+            names = [describe(p) for p in specs]
             raise MacroDataError(
-                f"{region}: no valid {role} proxy among {tickers} "
-                f"({'; '.join(f'{t}: {rejected.get(t)}' for t in tickers)})"
+                f"{region}: no valid {role} proxy among {names} "
+                f"({'; '.join(f'{n}: {rejected.get(n)}' for n in names)})"
             )
 
-    closes = raw[[chosen[r] for r in ROLES]].copy()
-    closes.columns = list(ROLES)
+    closes = pd.DataFrame({role: series[role] for role in ROLES})
     closes = closes.ffill(limit=MAX_FFILL_DAYS).dropna()
     closes = closes.where(closes > 0).dropna()  # ratios are undefined for non-positive prices
     if len(closes) < min_rows:
@@ -130,6 +145,21 @@ def resolve_region_proxies(
     for ticker, reason in rejected.items():
         logger.info("%s proxy %s rejected: %s", region, ticker, reason)
     return ResolvedProxies(region, currency, chosen, closes, rejected)
+
+
+def _currency_mismatch(
+    proxy: SeriesSpec, currency: str, currency_lookup: Callable[[str], str | None]
+) -> str | None:
+    """Why ``proxy`` breaks the single-currency rule (``None`` if it does not): every leg
+    must be quoted in the region currency; FX conversion and hedging are not allowed."""
+    priced = priced_tickers(proxy)
+    if not priced:
+        return "converts or hedges currencies: not allowed in a regime proxy"
+    for ticker in priced:
+        quote_ccy = currency_lookup(ticker)
+        if quote_ccy != currency:
+            return f"{ticker} quoted in {quote_ccy or 'unknown currency'}, need {currency}"
+    return None
 
 
 # ---------------------------------------------------------------------------
