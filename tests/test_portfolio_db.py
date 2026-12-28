@@ -81,7 +81,7 @@ def test_save_sleeves_add_rename_delete(db):
     edited = db.sleeves()
     edited.loc[edited["name"] == "Short Term Bonds", "name"] = "Bonds"
     edited = edited[edited["name"] != "Momentum"]  # has an instrument -> cannot be deleted
-    with pytest.raises(PortfolioDataError, match="cannot be deleted"):
+    with pytest.raises(PortfolioDataError, match="Momentum"):
         db.save_sleeves(edited)
     edited = db.sleeves()
     edited.loc[edited["name"] == "Short Term Bonds", "name"] = "Bonds"
@@ -278,7 +278,7 @@ def test_save_accounts_rename_add_and_guard(db):
     db.save_accounts(pd.concat([edited, pd.DataFrame([new])], ignore_index=True))
     a = db.accounts().set_index("name")
     assert a.loc["CTO · Old", "broker"] == "Kept" and "CTO · New" in a.index
-    with pytest.raises(PortfolioDataError, match="cannot be deleted"):
+    with pytest.raises(PortfolioDataError, match="CTO · Old"):
         db.save_accounts(db.accounts()[db.accounts()["id"] != acc])
     bad = db.accounts()
     bad.loc[:, "envelope"] = "Wallet"

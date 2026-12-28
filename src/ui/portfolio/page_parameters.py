@@ -18,7 +18,7 @@ from src.portfolio.db import (
 )
 from src.portfolio.importer import import_stock_dashboard, import_tracker
 from src.portfolio.prices import price_table
-from src.ui.portfolio.common import editor_key, flash, get_db, reset_editor, show_flash
+from src.ui.portfolio.common import Field, flash, get_db, reset_editor, row_editor, show_flash
 
 
 def _resolve_yahoo(candidates: list[str]) -> str | None:
@@ -32,39 +32,57 @@ def _render_sleeves(db: PortfolioDB) -> None:
         "A sleeve carries the target weight; every instrument attached to it (old lines kept "
         "without selling, new ones) counts towards it, and new purchases go to its active "
         "instrument. The total may not exceed 100%. Sleeves outside the portfolio (savings "
-        "accounts) only appear in the financial wealth."
+        "accounts) only appear in the financial wealth. A sleeve that still has instruments "
+        "or transactions cannot be removed (move them first)."
     )
-    sleeves = db.sleeves()
-    view = sleeves[["id", "name", "target", "risk", "role", "asset_class", "in_portfolio"]].copy()
-    view["target"] = view["target"] * 100
-    view["in_portfolio"] = view["in_portfolio"].astype(bool)
-    edited = st.data_editor(
-        view,
-        key=editor_key("sleeves"),
-        num_rows="dynamic",
-        hide_index=True,
-        width="stretch",
-        column_order=["name", "target", "risk", "role", "asset_class", "in_portfolio"],
-        column_config={
-            "name": st.column_config.TextColumn("Sleeve", required=True),
-            "target": st.column_config.NumberColumn(
-                "Target", min_value=0.0, max_value=100.0, step=0.5, format="%.1f %%"
+
+    def load() -> list[dict]:
+        rows = db.sleeves()[["id", "name", "target", "risk", "role", "asset_class", "in_portfolio"]]
+        rows = rows.assign(target=rows["target"] * 100, in_portfolio=rows["in_portfolio"] == 1)
+        return rows.to_dict("records")
+
+    kept = row_editor(
+        "sleeves",
+        load,
+        [
+            Field("name", "Sleeve", width=2.2),
+            Field(
+                "target",
+                "Target (%)",
+                "number",
+                width=1.1,
+                min_value=0.0,
+                max_value=100.0,
+                step=0.5,
+                fmt="%.1f",
             ),
-            "risk": st.column_config.SelectboxColumn("Strategic type", options=list(RISKS)),
-            "role": st.column_config.SelectboxColumn("Tactical type", options=list(ROLES)),
-            "asset_class": st.column_config.TextColumn("Asset class"),
-            "in_portfolio": st.column_config.CheckboxColumn("In portfolio", default=True),
+            Field("risk", "Strategic type", "select", RISKS, width=1.2),
+            Field("role", "Tactical type", "select", ROLES, width=1.2),
+            Field("asset_class", "Asset class", width=1.4),
+            Field("in_portfolio", "In portfolio", "checkbox", width=0.8),
+        ],
+        {
+            "name": "",
+            "target": 0.0,
+            "risk": "Offensive",
+            "role": "Satellite",
+            "asset_class": "",
+            "in_portfolio": True,
         },
+        add_label="➕ Add a sleeve",
     )
-    total = float(edited["target"].fillna(0).sum())
-    c1, c2 = st.columns([1, 3])
+    total = sum(float(r["target"] or 0.0) for r in kept)
+    c1, c2, c3 = st.columns([1, 1, 3], vertical_alignment="center")
     c1.metric("Total target", f"{total:.1f} %")
-    if total > 100 + 1e-9:
-        c2.error(f"The targets add up to {total:.1f}%: lower them to 100% or less to save.")
+    over = total > 100 + 1e-9
+    if over:
+        c3.error(f"The targets add up to {total:.1f}%: lower them to 100% or less to save.")
     elif total < 100 - 1e-9:
-        c2.warning(f"{100 - total:.1f}% of the portfolio has no target yet.")
-    if st.button("💾 Save sleeves", disabled=total > 100 + 1e-9):
-        rows = edited.copy()
+        c3.warning(f"{100 - total:.1f}% of the portfolio has no target yet.")
+    if c2.button("💾 Save sleeves", type="primary", disabled=over):
+        rows = pd.DataFrame(
+            kept, columns=["id", "name", "target", "risk", "role", "asset_class", "in_portfolio"]
+        )
         rows["target"] = rows["target"].fillna(0) / 100
         try:
             db.save_sleeves(rows)
@@ -72,6 +90,7 @@ def _render_sleeves(db: PortfolioDB) -> None:
             st.error(str(exc))
         else:
             reset_editor("sleeves")
+            reset_editor("instruments")
             flash("Sleeves saved.")
             st.rerun()
 
@@ -110,32 +129,48 @@ def _render_instruments(db: PortfolioDB) -> None:
     st.caption(
         "*Market* pricing: euro price from justETF by ISIN, Yahoo Finance ticker as the "
         "fallback (e.g. VGLA.DE, NRGW.PA). *Manual* pricing for the SCPI, the euro fund and "
-        "savings accounts (valued in the Transactions page)."
+        "savings accounts (valued in the Transactions page). An instrument that has "
+        "transactions cannot be removed. *Add an asset* below checks the ISIN / ticker first."
     )
     sleeves = db.sleeves()
     ids = dict(zip(sleeves["name"], sleeves["id"].astype(int), strict=True))
-    view = db.instruments()[["id", "name", "isin", "ticker", "exchange", "sleeve", "pricing"]]
-    edited = st.data_editor(
-        view,
-        key=editor_key("instruments"),
-        num_rows="dynamic",
-        hide_index=True,
-        width="stretch",
-        column_order=["name", "isin", "ticker", "exchange", "sleeve", "pricing"],
-        column_config={
-            "name": st.column_config.TextColumn("Instrument", required=True),
-            "isin": st.column_config.TextColumn("ISIN"),
-            "ticker": st.column_config.TextColumn("Yahoo ticker"),
-            "exchange": st.column_config.TextColumn("Exchange"),
-            "sleeve": st.column_config.SelectboxColumn("Sleeve", options=list(ids), required=True),
-            "pricing": st.column_config.SelectboxColumn(
-                "Pricing", options=list(PRICING), default="market", required=True
-            ),
+
+    def load() -> list[dict]:
+        cols = ["id", "name", "isin", "ticker", "exchange", "sleeve", "pricing"]
+        return db.instruments()[cols].to_dict("records")
+
+    kept = row_editor(
+        "instruments",
+        load,
+        [
+            Field("name", "Instrument", width=2.4),
+            Field("isin", "ISIN", width=1.3),
+            Field("ticker", "Yahoo ticker", width=1.0),
+            Field("exchange", "Exchange", width=1.1),
+            Field("sleeve", "Sleeve", "select", tuple(ids), width=1.7),
+            Field("pricing", "Pricing", "select", PRICING, width=0.9),
+        ],
+        {
+            "name": "",
+            "isin": "",
+            "ticker": "",
+            "exchange": "",
+            "sleeve": next(iter(ids)),
+            "pricing": "market",
         },
+        add_label="➕ Add a row (unchecked)",
     )
-    if st.button("💾 Save instruments"):
+    if st.button("💾 Save instruments", type="primary"):
+        rows = pd.DataFrame(
+            kept, columns=["id", "name", "isin", "ticker", "exchange", "sleeve", "pricing"]
+        )
+        for col in ("isin", "ticker"):
+            rows[col] = rows[col].fillna("").astype(str).str.strip().str.upper()
+        bad = [i for i in rows["isin"] if i and not is_isin(i)]
         try:
-            db.save_instruments(edited, ids)
+            if bad:
+                raise PortfolioDataError(f"Not a valid ISIN: {', '.join(bad)}")
+            db.save_instruments(rows, ids)
         except PortfolioDataError as exc:
             st.error(str(exc))
         else:
@@ -173,27 +208,23 @@ def _render_prices(db: PortfolioDB) -> None:
 def _render_accounts(db: PortfolioDB) -> None:
     st.subheader("🏦 Accounts")
     st.caption(
-        "Edit a name, envelope or broker in place, add a row for a new account; an account that "
-        "still has transactions cannot be deleted (move them in the transaction log first)."
+        "An account that still has transactions cannot be removed (move them to another "
+        "account in the transaction log first)."
     )
-    edited = st.data_editor(
-        db.accounts()[["id", "name", "envelope", "broker"]],
-        key=editor_key("accounts"),
-        num_rows="dynamic",
-        hide_index=True,
-        width="stretch",
-        column_order=["name", "envelope", "broker"],
-        column_config={
-            "name": st.column_config.TextColumn("Account", required=True),
-            "envelope": st.column_config.SelectboxColumn(
-                "Envelope", options=list(ENVELOPES), required=True
-            ),
-            "broker": st.column_config.TextColumn("Broker / bank"),
-        },
+    kept = row_editor(
+        "accounts",
+        lambda: db.accounts()[["id", "name", "envelope", "broker"]].to_dict("records"),
+        [
+            Field("name", "Account", width=2.5),
+            Field("envelope", "Envelope", "select", ENVELOPES, width=1.2),
+            Field("broker", "Broker / bank", width=2.0),
+        ],
+        {"name": "", "envelope": "CTO", "broker": ""},
+        add_label="➕ Add an account",
     )
-    if st.button("💾 Save accounts"):
+    if st.button("💾 Save accounts", type="primary"):
         try:
-            db.save_accounts(edited)
+            db.save_accounts(pd.DataFrame(kept, columns=["id", "name", "envelope", "broker"]))
         except PortfolioDataError as exc:
             st.error(str(exc))
         else:
@@ -202,57 +233,43 @@ def _render_accounts(db: PortfolioDB) -> None:
             st.rerun()
 
 
-def _budget_lines(db: PortfolioDB) -> list[dict]:
-    key = editor_key("budget_lines")
-    if key not in st.session_state:
-        st.session_state[key] = db.budget()[["label", "kind", "amount"]].to_dict("records")
-    return st.session_state[key]
-
-
 def _render_budget(db: PortfolioDB) -> None:
     st.subheader("💶 Monthly budget → DCA")
     st.caption("Monthly DCA = income − expenses. It feeds the next DCA in the Rebalancing page.")
-    lines = _budget_lines(db)
-    version = editor_key("budget_lines")
-    kept: list[dict] = []
-    for i, line in enumerate(lines):
-        c1, c2, c3, c4 = st.columns([3, 1.4, 1.6, 0.5], vertical_alignment="bottom")
-        label = c1.text_input("Line", value=line["label"], key=f"{version}_label_{i}")
-        kind = c2.selectbox(
-            "Type",
-            BUDGET_KINDS,
-            index=BUDGET_KINDS.index(line["kind"]) if line["kind"] in BUDGET_KINDS else 1,
-            key=f"{version}_kind_{i}",
-        )
-        amount = c3.number_input(
-            "Monthly amount (€)",
-            min_value=0.0,
-            value=float(line["amount"] or 0.0),
-            step=10.0,
-            format="%.2f",
-            key=f"{version}_amount_{i}",
-        )
-        removed = c4.checkbox("🗑️", key=f"{version}_del_{i}", help="Remove this line")
-        if not removed:
-            kept.append({"label": label, "kind": kind, "amount": amount})
+    kept = row_editor(
+        "budget",
+        lambda: db.budget()[["id", "label", "kind", "amount"]].to_dict("records"),
+        [
+            Field("label", "Line", width=3.0),
+            Field("kind", "Type", "select", BUDGET_KINDS, width=1.4),
+            Field(
+                "amount",
+                "Monthly amount (€)",
+                "number",
+                width=1.6,
+                min_value=0.0,
+                step=10.0,
+                fmt="%.2f",
+            ),
+        ],
+        {"label": "", "kind": "Expense", "amount": 0.0},
+        add_label="➕ Add a line",
+    )
     sign = {"Income": 1.0, "Expense": -1.0}
-    dca = sum(sign[x["kind"]] * x["amount"] for x in kept)
-    c1, c2, c3, c4 = st.columns([1, 1, 1, 2], vertical_alignment="center")
+    dca = sum(sign[r["kind"]] * float(r["amount"] or 0.0) for r in kept)
+    c1, c2, c3 = st.columns([1, 1, 3], vertical_alignment="center")
     c1.metric("Monthly DCA", f"€ {dca:,.2f}")
-    if c2.button("➕ Add a line"):
-        lines.append({"label": "", "kind": "Expense", "amount": 0.0})
-        st.rerun()
-    if c3.button("💾 Save budget", type="primary"):
+    if c2.button("💾 Save budget", type="primary"):
         try:
-            db.save_budget(pd.DataFrame(kept, columns=["label", "kind", "amount"]))
+            db.save_budget(pd.DataFrame(kept, columns=["id", "label", "kind", "amount"]))
         except PortfolioDataError as exc:
             st.error(str(exc))
         else:
-            reset_editor("budget_lines")
+            reset_editor("budget")
             flash("Budget saved.")
             st.rerun()
     if dca < 0:
-        c4.warning("Expenses exceed income: nothing to invest this month.")
+        c3.warning("Expenses exceed income: nothing to invest this month.")
 
 
 def _render_add_instrument(db: PortfolioDB) -> None:

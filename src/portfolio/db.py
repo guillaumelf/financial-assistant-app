@@ -134,6 +134,12 @@ class Transaction:
             raise PortfolioDataError("An opening position needs an instrument")
 
 
+def _name(conn: sqlite3.Connection, table: str, row_id: int) -> str:
+    """Display name of a row (``table`` is one of our own table names, never user input)."""
+    row = conn.execute(f"SELECT name FROM {table} WHERE id = ?", (row_id,)).fetchone()
+    return str(row[0]) if row else f"#{row_id}"
+
+
 def _none(value: Any) -> Any:
     """pandas missing values (NaN, NaT, NA) -> None for SQLite."""
     if value is None:
@@ -394,7 +400,8 @@ class PortfolioDB:
                     conn.execute("DELETE FROM sleeves WHERE id = ?", (sid,))
                 except sqlite3.IntegrityError as exc:
                     raise PortfolioDataError(
-                        "A sleeve that still has instruments or transactions cannot be deleted"
+                        f"Sleeve {_name(conn, 'sleeves', sid)!r} still has instruments or "
+                        "transactions: move or delete them first"
                     ) from exc
             for order, r in enumerate(rows.itertuples(index=False)):
                 in_portfolio = _none(r.in_portfolio)
@@ -455,7 +462,8 @@ class PortfolioDB:
                     conn.execute("DELETE FROM instruments WHERE id = ?", (iid,))
                 except sqlite3.IntegrityError as exc:
                     raise PortfolioDataError(
-                        "An instrument that has transactions cannot be deleted"
+                        f"Instrument {_name(conn, 'instruments', iid)!r} has transactions: "
+                        "delete or move them first"
                     ) from exc
             for r in rows.itertuples(index=False):
                 ticker = (str(_none(r.ticker) or "").strip()) or None
@@ -524,7 +532,8 @@ class PortfolioDB:
                     conn.execute("DELETE FROM accounts WHERE id = ?", (aid,))
                 except sqlite3.IntegrityError as exc:
                     raise PortfolioDataError(
-                        "An account that has transactions cannot be deleted"
+                        f"Account {_name(conn, 'accounts', aid)!r} has transactions: move "
+                        "them to another account in the transaction log first"
                     ) from exc
             for r in rows.itertuples(index=False):
                 values = (str(r.name).strip(), r.envelope, str(_none(r.broker) or "").strip())
