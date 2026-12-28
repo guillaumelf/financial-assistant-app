@@ -21,7 +21,7 @@ class Snapshot:
     sleeves: pd.DataFrame
     prices: pd.DataFrame
     positions: pd.DataFrame
-    values: dict[int, float]  # sleeve id -> value
+    sleeve_values: dict[int, float]  # sleeve id -> value
 
     @property
     def portfolio_ids(self) -> set[int]:
@@ -29,7 +29,7 @@ class Snapshot:
 
     @property
     def portfolio_value(self) -> float:
-        return float(sum(v for s, v in self.values.items() if s in self.portfolio_ids))
+        return float(sum(v for s, v in self.sleeve_values.items() if s in self.portfolio_ids))
 
     @property
     def missing_prices(self) -> pd.DataFrame:
@@ -50,7 +50,7 @@ def load_snapshot(db: PortfolioDB) -> Snapshot:
         sleeves=sleeves,
         prices=prices,
         positions=positions,
-        values={int(k): float(v) for k, v in values.items()},
+        sleeve_values={int(k): float(v) for k, v in values.items()},
     )
 
 

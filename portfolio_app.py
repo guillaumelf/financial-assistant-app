@@ -13,6 +13,7 @@ from src.ui.portfolio import (
     page_allocation,
     page_parameters,
     page_performance,
+    page_stocks,
     page_transactions,
     page_wealth,
 )
@@ -30,6 +31,7 @@ def main() -> None:
     pages = {
         "📊 Performance": page_performance.render,
         "⚖️ Allocation & DCA": page_allocation.render,
+        "💎 Stock Picking": page_stocks.render,
         "🏛️ Wealth": page_wealth.render,
         "📖 Transactions": page_transactions.render,
         "⚙️ Parameters": page_parameters.render,

@@ -71,6 +71,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   │   ├── db.py                   # Portfolio Tracker SQLite store: sleeves, instruments, accounts, transactions
 │   │   ├── importer.py             # One-off import of the former Google Sheets (.xlsx exports)
 │   │   ├── analytics.py            # Positions (average cost), sleeve flows & XIRR, allocation, dynamic DCA
+│   │   ├── benchmark.py            # Sleeve vs index funds bought/sold with the same money (shadow paths)
 │   │   └── prices.py               # Latest euro prices: justETF by ISIN, Yahoo fallback (FX-converted)
 │   ├── charts/
 │   │   ├── quality_plots.py        # FCF vs Net Income, Historical ROIC, Price vs Net Income
@@ -104,7 +105,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
     ├── test_quality_history.py     # Point-in-time scores, S&P history, sell rule, settings
     ├── test_brown*.py               # Brown engine & charts (synthetic markets)
     ├── test_composite.py           # Composite series (blend, splice, FX, hedge, bad ticks)
-    ├── test_portfolio_*.py         # Portfolio Tracker database, import and calculations
+    ├── test_portfolio_*.py         # Portfolio Tracker database, import, prices, calculations, benchmark
     └── test_agent_*.py             # Agent tools, Ollama loop & MCP client (offline fakes)
 ```
 
@@ -239,7 +240,9 @@ Replaces the user's Google Sheets tracker for their real investments (built phas
 - **Performance:** per sleeve, money in (Buy, Deposit) and out (Sell, Dividend, Withdrawal; an arbitrage is a sale in one sleeve and a purchase in another; Opening is not a flow, Fee / Interest change the value only), gain = value + out − in, gain / money in, money-weighted annual return (XIRR, bisection); sold sleeves stay listed as "sold". Portfolio KPIs (value, net invested, gain, XIRR) over the in-portfolio sleeves (internal arbitrages cancel out); positions table with average cost, price source and date.
 - **Allocation & DCA:** target vs actual weights (sleeves at 0% with nothing held are left out), then the month's DCA (budget amount, editable) with the spreadsheet's dynamic rule — shortfall_i = max(0, target_i x V − value_i); total shortfall < DCA → fill every shortfall + spread the rest by target weight (normalised if targets total < 100%), else pro rata to the shortfalls — next to the fixed split, the weight after, the active instrument to buy, its price, ≈ units and where it is held; sleeves without an active instrument (Enhanced Brown, Stock Picking) are split by hand.
 - **Wealth:** financial wealth, invested portfolio vs savings & current accounts, donut by asset class (fixed colour per class), table by account / envelope, detail by class x sleeve x account.
-- **Planned:** stock picking vs S&P 500 / MSCI World, backtest fixed vs dynamic DCA with wealth projections.
+- **Stock Picking page:** the stocks held with the former dashboard's columns (company, ticker, ISIN, exchange, price €, shares, average cost, value, gain, performance) + weight and shares per account; comparison with the **S&P 500** (`SXR8.DE`) and the **MSCI World** (`EUNL.DE`), accumulating UCITS ETFs in euros (Yahoo histories): every euro put into the sleeve buys the index fund at that day's close (next close on non-trading days) and every euro taken out (sale, dividend paid out) sells it — same money, same dates; value, gain and money-weighted annual return side by side, chart of the shadow index values and net invested; the sleeve's own curve needs stock-level holdings, so it starts at the holdings snapshot / first stock-level trade (older trades can be entered stock by stock from broker statements).
+- **Price check:** the Parameters price panel compares each justETF price with the Yahoo close in euros and warns above a 10% gap (a wrong ISIN — e.g. Broadcom's former ISIN pointed to Visa).
+- **Planned:** backtest fixed vs dynamic DCA with wealth projections.
 
 ---
 

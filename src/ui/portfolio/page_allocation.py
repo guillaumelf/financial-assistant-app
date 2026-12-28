@@ -152,7 +152,7 @@ def render() -> None:
     db = get_db()
     snap = load_snapshot(db)
     warn_missing_prices(snap)
-    alloc = an.allocation(snap.sleeves, snap.values)
+    alloc = an.allocation(snap.sleeves, snap.sleeve_values)
     if alloc.empty:
         st.info("No sleeve with a target or a position yet.")
         return

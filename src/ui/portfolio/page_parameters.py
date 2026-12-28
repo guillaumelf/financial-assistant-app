@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pandas as pd
 import streamlit as st
 
@@ -17,8 +19,10 @@ from src.portfolio.db import (
     PortfolioDB,
 )
 from src.portfolio.importer import import_stock_dashboard, import_tracker
-from src.portfolio.prices import price_table
+from src.portfolio.prices import MAX_WORKERS, price_table, yahoo_eur_price
 from src.ui.portfolio.common import Field, flash, get_db, reset_editor, row_editor, show_flash
+
+PRICE_GAP_ALERT = 0.10  # justETF vs Yahoo: a bigger gap means a wrong ISIN or ticker
 
 
 def _resolve_yahoo(candidates: list[str]) -> str | None:
@@ -186,12 +190,24 @@ def _render_prices(db: PortfolioDB) -> None:
     instruments = db.instruments()
     with st.spinner("Fetching prices (justETF, then Yahoo Finance)…"):
         table = price_table(instruments)
-    shown = table.merge(instruments[["id", "name", "isin", "ticker"]], on="id")
+        shown = table.merge(instruments[["id", "name", "isin", "ticker"]], on="id")
+        tickers = [t for t in shown["ticker"].dropna() if t]
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            yahoo = dict(zip(tickers, pool.map(yahoo_eur_price, tickers), strict=True))
+    shown["yahoo"] = shown["ticker"].map(lambda t: yahoo[t].value if yahoo.get(t) else None)
+    shown["gap"] = shown["price"] / shown["yahoo"] - 1
     missing = shown["price"].isna().sum()
     if missing:
         st.warning(f"{missing} instrument(s) without a price: check the ISIN or the ticker.")
+    suspect = shown[shown["gap"].abs() > PRICE_GAP_ALERT]
+    if not suspect.empty:
+        st.warning(
+            "justETF and Yahoo disagree by more than "
+            f"{PRICE_GAP_ALERT:.0%} for {', '.join(suspect['name'])}: the ISIN or the ticker "
+            "probably points to another security."
+        )
     st.dataframe(
-        shown[["name", "isin", "ticker", "price", "price_date", "source"]],
+        shown[["name", "isin", "ticker", "price", "price_date", "source", "yahoo", "gap"]],
         hide_index=True,
         width="stretch",
         column_config={
@@ -201,6 +217,10 @@ def _render_prices(db: PortfolioDB) -> None:
             "price": st.column_config.NumberColumn("Price", format="€ %.4g"),
             "price_date": st.column_config.DateColumn("Date", format="DD/MM/YYYY"),
             "source": "Source",
+            "yahoo": st.column_config.NumberColumn("Yahoo check", format="€ %.4g"),
+            "gap": st.column_config.NumberColumn(
+                "Gap", format="percent", help="Price used vs Yahoo close in euros"
+            ),
         },
     )
 

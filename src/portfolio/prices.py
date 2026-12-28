@@ -109,3 +109,32 @@ def price_table(
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         rows = list(pool.map(one, market.itertuples(index=False)))
     return pd.DataFrame(rows, columns=["id", "price", "price_date", "source"])
+
+
+def eur_closes(tickers: tuple[str, ...], period: str = "5y") -> pd.DataFrame:
+    """Daily Yahoo closes converted to euros (one column per ticker; unknown currency or
+    missing FX rate -> column left out)."""
+    if not tickers:
+        return pd.DataFrame()
+    closes = download_closes(tuple(tickers), period)
+    out = {}
+    fx_needed: dict[str, tuple[str, float]] = {}
+    for t in tickers:
+        if t not in closes.columns or fetch_quote_currency(t) is None:
+            continue
+        try:
+            raw = str(fetch_info(t).get("currency") or "")
+        except TICKER_ERRORS:
+            continue
+        fx_needed[t] = SUBUNITS.get(raw, (raw.upper(), 1.0))
+    fx_tickers = tuple(sorted({f"EUR{c}=X" for c, _ in fx_needed.values() if c != "EUR"}))
+    fx = download_closes(fx_tickers, period) if fx_tickers else pd.DataFrame()
+    for t, (currency, divisor) in fx_needed.items():
+        series = closes[t] / divisor
+        if currency != "EUR":
+            rate = fx.get(f"EUR{currency}=X")
+            if rate is None or rate.dropna().empty:
+                continue
+            series = series / rate.reindex(series.index).ffill()
+        out[t] = series
+    return pd.DataFrame(out).sort_index()

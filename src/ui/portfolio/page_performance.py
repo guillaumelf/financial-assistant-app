@@ -170,7 +170,7 @@ def _positions(snap: Snapshot) -> None:
 def render() -> None:
     snap = load_snapshot(get_db())
     warn_missing_prices(snap)
-    perf = an.sleeve_performance(snap.transactions, snap.values, snap.today)
+    perf = an.sleeve_performance(snap.transactions, snap.sleeve_values, snap.today)
     _kpis(snap, perf)
     st.divider()
     _sleeve_table(snap, perf)
