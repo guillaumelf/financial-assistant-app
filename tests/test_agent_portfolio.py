@@ -151,3 +151,71 @@ def test_prompts_forbid_writing_without_approval(box):
     assert "cannot prepare transactions" in context and "Accounts: x" in context
     names = {t["function"]["name"] for t in box.ollama_tools()}
     assert names == {"get_portfolio_reference", "propose_transactions"}
+
+
+# ---------------------------------------------------------------- shared figures
+
+
+def _figures_db(db):
+    from src.portfolio.db import Transaction
+
+    ids = dict(zip(db.sleeves()["name"], db.sleeves()["id"], strict=True))
+    inst = db.instruments().set_index("ticker")["id"]
+    acc = dict(zip(db.accounts()["name"], db.accounts()["id"], strict=True))
+    world, gold = int(inst["EUNL.DE"]), int(inst["GOLD.PA"])
+    db.add_transactions(
+        [
+            Transaction(date(2026, 1, 5), acc["CTO · Broker A"], ids["FTSE Global All Cap"],
+                        "Buy", 1000.0, world, 10.0),
+            Transaction(date(2026, 1, 5), acc["PEA · Broker B"], ids["Gold"], "Buy", 500.0,
+                        gold, 5.0),
+        ]
+    )  # fmt: skip
+    return {world: 120.0, gold: 90.0}
+
+
+def _figures(db, prices):
+    import pandas as pd
+
+    from src.agent.portfolio_tools import PortfolioFigures
+    from src.portfolio.snapshot import build_snapshot
+
+    def fixed(instruments):
+        return pd.DataFrame(
+            {"id": list(prices), "price": list(prices.values()), "price_date": [TODAY] * 2}
+        )
+
+    return PortfolioFigures(db, load=lambda d: build_snapshot(d, TODAY, fixed))
+
+
+def test_figure_tools_only_when_shared(box, db):
+    names = {t["function"]["name"] for t in box.ollama_tools()}
+    assert "get_portfolio_overview" not in names
+    refused = json.loads(box.execute("get_positions", {}))
+    assert "not shared" in refused["error"]
+    shared = PortfolioToolbox(db, today=TODAY, figures=_figures(db, _figures_db(db)))
+    names = {t["function"]["name"] for t in shared.ollama_tools()}
+    assert {"get_portfolio_overview", "get_positions", "get_sleeve_performance"} <= names
+
+
+def test_overview_positions_and_performance(db):
+    prices = _figures_db(db)
+    box = PortfolioToolbox(db, today=TODAY, figures=_figures(db, prices))
+    ov = json.loads(box.execute("get_portfolio_overview", {}))
+    assert ov["invested_portfolio_eur"] == 10 * 120.0 + 5 * 90.0
+    assert ov["net_invested_eur"] == 1500.0 and ov["gain_eur"] == 150.0
+    alloc = {a["sleeve"]: a for a in ov["allocation"]}
+    world = alloc["FTSE Global All Cap"]
+    assert world["value_eur"] == 1200.0 and world["target"] == 0.5
+    assert world["gap_eur"] == pytest.approx(1200.0 - 0.5 * 1650.0)
+    assert sum(a["next_dca_dynamic_eur"] for a in ov["allocation"]) == pytest.approx(
+        ov["monthly_dca_eur"]
+    )
+    assert ov["value_by_envelope_eur"] == {"CTO": 1200.0, "PEA": 450.0}
+    lines = json.loads(box.execute("get_positions", {"account": "broker b"}))
+    assert len(lines) == 1 and lines[0]["envelope"] == "PEA"
+    assert lines[0]["avg_cost_eur"] == 100.0 and lines[0]["unrealised_gain_eur"] == -50.0
+    perf = {p["sleeve"]: p for p in json.loads(box.execute("get_sleeve_performance", {}))}
+    assert perf["Gold"]["gain_eur"] == -50.0 and perf["Gold"]["status"] == "held"
+    assert "31.4%" in portfolio_tool_prompt(figures=True)
+    assert "Share my figures" in portfolio_tool_prompt(figures=False)

@@ -82,6 +82,7 @@ class ChatSpec:
     web_search: bool = True
     cloud_notice: str = ""
     before_input: Callable[[list[dict[str, Any]]], None] | None = None
+    settings: Callable[[bool], None] | None = None  # extra widgets (arg: cloud in use)
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +344,8 @@ def render_chat_panel(spec: ChatSpec) -> None:
                 f"🛠️ Tools: {spec.tools_caption}"
                 + (", web search" if mcp is not None and mcp.tools else "")
             )
+        if spec.settings is not None:
+            spec.settings(use_cloud)
         if use_cloud and spec.cloud_notice:
             st.caption(spec.cloud_notice)
 

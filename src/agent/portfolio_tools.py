@@ -1,9 +1,11 @@
-"""Portfolio Tracker agent: read the reference data and *propose* transactions.
+"""Portfolio Tracker agent: reference data, *proposed* transactions and, when the user
+shares them, the portfolio's figures.
 
 The agent never writes to the database. ``propose_transactions`` validates the rows and keeps
 them as a :class:`Proposal`; only the user's click on the approval card (``src/ui/portfolio/
-agent.py``) adds them. The tools expose names only (sleeves, accounts, instruments) — no
-balances, holdings or past amounts — so a cloud model sees nothing but what the user pastes.
+agent.py``) adds them. Without the sidebar's "share my figures" switch the tools expose names
+only (sleeves, accounts, instruments); with it, :class:`PortfolioFigures` adds the allocation,
+positions and performance so the agent can suggest arbitrages — still without trading.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
@@ -18,7 +21,9 @@ from typing import Any
 import pandas as pd
 
 from src.data.justetf_client import is_isin
+from src.portfolio import analytics as an
 from src.portfolio.db import KINDS, PortfolioDataError, PortfolioDB, Transaction
+from src.portfolio.snapshot import Snapshot, build_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -123,10 +128,172 @@ def _number(value: Any, what: str, required: bool = True) -> float | None:
     return number
 
 
+def _r(value: Any, digits: int = 2) -> float | None:
+    """Rounded float for the model (None for missing values) - keeps tool results short."""
+    try:
+        f = float(value)
+    except TypeError, ValueError:
+        return None
+    return None if not math.isfinite(f) else round(f, digits)
+
+
+@dataclass
+class PortfolioFigures:
+    """Read-only figures of the portfolio at today's prices (computed once per agent turn)."""
+
+    db: PortfolioDB
+    load: Callable[[PortfolioDB], Snapshot] = build_snapshot
+    _snap: Snapshot | None = field(default=None, init=False, repr=False)
+
+    @property
+    def snap(self) -> Snapshot:
+        if self._snap is None:
+            self._snap = self.load(self.db)
+        return self._snap
+
+    def _envelopes(self) -> dict[int, str]:
+        acc = self.db.accounts()
+        return dict(zip(acc["id"].astype(int), acc["envelope"], strict=True))
+
+    def overview(self) -> dict[str, Any]:
+        snap = self.snap
+        flows = an.portfolio_flows(snap.transactions, snap.portfolio_ids)
+        value = snap.portfolio_value
+        dated = [(d, -f) for d, f in zip(flows["date"], flows["net_flow"], strict=True)]
+        invested = float(flows["net_flow"].sum())
+        alloc = an.allocation(snap.sleeves, snap.sleeve_values)
+        monthly = float(self.db.monthly_dca())
+        plan = an.next_dca(alloc, monthly) if not alloc.empty else alloc
+        names = snap.instruments.set_index("id")["name"]
+        active = snap.sleeves.set_index("id")["active_instrument_id"]
+        pos = snap.positions.assign(envelope=snap.positions["account_id"].map(self._envelopes()))
+        total = float(pos["value"].sum())
+        return {
+            "date": snap.today.isoformat(),
+            "invested_portfolio_eur": _r(value),
+            "savings_and_current_accounts_eur": _r(total - value),
+            "net_invested_eur": _r(invested),
+            "gain_eur": _r(value - invested),
+            "annual_return_money_weighted": _r(an.xirr([*dated, (snap.today, value)]), 4),
+            "monthly_dca_eur": _r(monthly),
+            "allocation": [
+                {
+                    "sleeve": r.name,
+                    "role": r.role,
+                    "risk": r.risk,
+                    "target": _r(r.target, 4),
+                    "actual": _r(r.actual, 4),
+                    "value_eur": _r(r.value),
+                    "gap_eur": _r(r.gap_eur),  # positive = above target
+                    "active_instrument": (
+                        names.get(int(active[r.id])) if pd.notna(active.get(r.id)) else None
+                    ),
+                    "next_dca_dynamic_eur": _r(plan.loc[i, "dca"]) if "dca" in plan else None,
+                    "held_in": sorted(set(pos.loc[pos["sleeve_id"] == r.id, "account"])),
+                }
+                for i, r in enumerate(alloc.itertuples())
+            ],
+            "value_by_envelope_eur": {
+                str(k): _r(v) for k, v in pos.groupby("envelope")["value"].sum().items()
+            },
+            "missing_prices": sorted(set(snap.missing_prices["instrument"])),
+        }
+
+    def positions(self, sleeve: str = "", account: str = "") -> list[dict[str, Any]]:
+        pos = self.snap.positions.copy()
+        pos["envelope"] = pos["account_id"].map(self._envelopes())
+        if sleeve:
+            pos = pos[pos["sleeve"].str.casefold().str.contains(sleeve.casefold(), regex=False)]
+        if account:
+            pos = pos[pos["account"].str.casefold().str.contains(account.casefold(), regex=False)]
+        pos = pos.sort_values("value", ascending=False)
+        return [
+            {
+                "instrument": r.instrument,
+                "ticker": r.ticker or None,
+                "sleeve": r.sleeve,
+                "account": r.account,
+                "envelope": r.envelope,
+                "units": _r(r.units, 6),
+                "avg_cost_eur": _r(r.cost / r.units) if r.units else None,
+                "price_eur": _r(r.price, 4),
+                "value_eur": _r(r.value),
+                "cost_eur": _r(r.cost),
+                "unrealised_gain_eur": _r(r.gain),
+                "unrealised_gain_pct": _r(r.gain_pct, 4),
+                "price_date": str(r.price_date) if pd.notna(r.price_date) else None,
+            }
+            for r in pos.itertuples()
+        ]
+
+    def performance(self) -> list[dict[str, Any]]:
+        snap = self.snap
+        perf = an.sleeve_performance(snap.transactions, snap.sleeve_values, snap.today)
+        names = snap.sleeves.set_index("id")["name"]
+        perf = perf[perf["sleeve_id"].isin(snap.portfolio_ids)]
+        return [
+            {
+                "sleeve": names.get(int(r.sleeve_id)),
+                "status": "held" if r.value > 0.005 else "sold",
+                "value_eur": _r(r.value),
+                "money_in_eur": _r(r.money_in),
+                "money_out_eur": _r(r.money_out),
+                "dividends_eur": _r(r.dividends),
+                "gain_eur": _r(r.gain),
+                "gain_on_money_in": _r(r.total_return, 4),
+                "annual_return_money_weighted": _r(r.annual_return, 4),
+                "since": str(r.first_flow) if pd.notna(r.first_flow) else None,
+            }
+            for r in perf.itertuples()
+        ]
+
+
+FIGURE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_portfolio_overview",
+            "description": "Today's portfolio: value, net invested, gain, money-weighted "
+            "annual return, monthly DCA, value by envelope and, per sleeve, target vs actual "
+            "weight, value, gap in euros (positive = above target), active instrument and "
+            "this month's dynamic-DCA amount. Call it for any allocation / rebalancing / "
+            "arbitrage question.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_positions",
+            "description": "Lines held: instrument, sleeve, account, envelope (PEA / CTO / "
+            "AV / Savings), units, average cost, price, value, unrealised gain. Optional "
+            "filters (partial names).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sleeve": {"type": "string", "description": "Sleeve name filter"},
+                    "account": {"type": "string", "description": "Account name filter"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_sleeve_performance",
+            "description": "Per sleeve: money in / out, dividends, gain, gain on money in "
+            "and money-weighted annual return (sold sleeves included).",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
+
+
 @dataclass
 class PortfolioToolbox:
     db: PortfolioDB
     today: date = field(default_factory=date.today)
+    figures: PortfolioFigures | None = None  # set only when the user shares them
     proposal: Proposal | None = None
 
     # ------------------------------------------------------------------ reference
@@ -343,7 +510,7 @@ class PortfolioToolbox:
             },
             "required": ["date", "kind", "account", "amount_eur"],
         }
-        return [
+        tools = [
             {
                 "type": "function",
                 "function": {
@@ -369,12 +536,24 @@ class PortfolioToolbox:
                 },
             },
         ]
+        return tools + (FIGURE_TOOLS if self.figures is not None else [])
 
     def execute(self, name: str, arguments: dict[str, Any] | None) -> str:
         args = arguments or {}
         try:
             if name == "get_portfolio_reference":
                 result: Any = self.reference()
+            elif name in {"get_portfolio_overview", "get_positions", "get_sleeve_performance"}:
+                if self.figures is None:
+                    raise ProposalError("The user has not shared their figures with the agent")
+                if name == "get_portfolio_overview":
+                    result = self.figures.overview()
+                elif name == "get_positions":
+                    result = self.figures.positions(
+                        str(args.get("sleeve") or ""), str(args.get("account") or "")
+                    )
+                else:
+                    result = self.figures.performance()
             elif name == "propose_transactions":
                 rows = args.get("transactions") or []
                 if isinstance(rows, str):  # some small models send the array as JSON text

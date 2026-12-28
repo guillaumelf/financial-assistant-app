@@ -12,7 +12,12 @@ from typing import Any
 
 import streamlit as st
 
-from src.agent.portfolio_tools import PortfolioToolbox, Proposal, reference_markdown
+from src.agent.portfolio_tools import (
+    PortfolioFigures,
+    PortfolioToolbox,
+    Proposal,
+    reference_markdown,
+)
 from src.agent.prompts import portfolio_context_prompt, portfolio_tool_prompt
 from src.portfolio.db import PortfolioDataError
 from src.ui.agent_chat import AgentTools, ChatSpec, render_chat_panel
@@ -21,16 +26,30 @@ from src.ui.portfolio.common import EURO, flash, get_db
 logger = logging.getLogger(__name__)
 
 STATE_PROPOSAL = "pf_agent_proposal"
+STATE_SHARE = "pf_agent_share_figures"
 CLOUD_NOTICE = (
-    "☁️ With OpenRouter, your messages and the reports you paste or attach are sent to "
-    "OpenRouter and the model provider (free models may keep prompts). The agent itself only "
-    "reads account, sleeve and instrument names — no balances. Choose **Ollama** to keep "
-    "everything on this computer."
+    "☁️ With OpenRouter, your messages, the reports you paste or attach and the tool results "
+    "are sent to OpenRouter and the model provider (free models may keep prompts). Choose "
+    "**Ollama** to keep everything on this computer."
 )
 
 
+def _settings(use_cloud: bool) -> None:
+    st.toggle(
+        "📊 Share my figures with the agent",
+        value=True,
+        key=STATE_SHARE,
+        help="On: the agent can read your allocation, positions (values, average costs, "
+        "unrealised gains) and performance, to suggest arbitrages or answer questions about "
+        "your portfolio. Off: it only sees account, sleeve and instrument names."
+        + (" With OpenRouter these figures leave this computer." if use_cloud else ""),
+    )
+
+
 def _build(_mcp: Any) -> AgentTools:
-    toolbox = PortfolioToolbox(get_db())
+    db = get_db()
+    share = bool(st.session_state.get(STATE_SHARE, True))
+    toolbox = PortfolioToolbox(db, figures=PortfolioFigures(db) if share else None)
 
     def after_turn(reply: dict[str, Any]) -> bool:
         if toolbox.proposal is None:
@@ -41,7 +60,7 @@ def _build(_mcp: Any) -> AgentTools:
         return True  # show the approval card
 
     return AgentTools(
-        tool_prompt=portfolio_tool_prompt(),
+        tool_prompt=portfolio_tool_prompt(figures=share),
         context_prompt_factory=lambda: portfolio_context_prompt(
             reference_markdown(toolbox.reference())
         ),
@@ -117,16 +136,17 @@ def _approval_card(messages: list[dict[str, Any]]) -> None:
 
 
 SPEC = ChatSpec(
-    title="🤖 Bookkeeping agent",
-    placeholder="Paste an activity report, or ask to record a trade...",
-    empty_hint="💬 Paste a broker activity report or trade confirmation and ask e.g. *Add "
-    "this transaction*. The agent prepares the rows; nothing is saved until you click ✅ Add.",
-    tools_caption="portfolio reference, transaction proposals (approval required)",
+    title="🤖 Portfolio agent",
+    placeholder="Paste an activity report, or ask about your allocation...",
+    empty_hint="💬 Paste a broker activity report and ask *Add this transaction* (nothing is "
+    "saved until you click ✅ Add), or ask e.g. *Which arbitrages to get back to my targets?*",
+    tools_caption="portfolio reference & figures, transaction proposals (approval required)",
     context_label="reference only, no proposals",
     build=_build,
     web_search=False,
     cloud_notice=CLOUD_NOTICE,
     before_input=_approval_card,
+    settings=_settings,
 )
 
 

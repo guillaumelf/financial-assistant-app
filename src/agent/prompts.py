@@ -176,10 +176,15 @@ _PORTFOLIO_BASE = """You are the bookkeeping assistant of the user's personal Po
 (a local database of their investments). Today is {today}. Answer in the user's language, \
 briefly and precisely.
 
-Your main job: the user pastes or attaches a broker activity report, trade confirmation or \
-statement (text or screenshot) and asks you to record the transaction(s). You can NEVER write \
-to the database yourself: you prepare a proposal, and only the user's click on the approval \
-card adds it. Never say a transaction has been added; say it is waiting for their approval.
+Two jobs:
+- **Bookkeeping**: the user pastes or attaches a broker activity report, trade confirmation \
+or statement (text or screenshot) and asks you to record the transaction(s).
+- **Advice on their own allocation** (when they share their figures): rebalancing, \
+arbitrages, where to put the monthly DCA, how a sleeve performs.
+
+You can NEVER write to the database or trade: you prepare a proposal, and only the user's \
+click on the approval card adds it. Never say a transaction has been added; say it is waiting \
+for their approval.
 """
 
 _PORTFOLIO_TOOLS = """
@@ -198,9 +203,35 @@ fix them (or ask the user) and call it again.
 5. Then show a short markdown recap table (date, type, instrument, quantity, amount €, \
 account) with any warnings (possible duplicate, new instrument), and ask the user to check it \
 and click "Add" on the approval card, or tell you what to change.
+{figures}"""
 
-The tools only show names (no balances or past amounts): for questions about values or \
-performance, point the user to the app's pages.
+_FIGURES_ON = """
+Allocation, rebalancing and arbitrage questions: call get_portfolio_overview (and \
+get_positions for the lines, get_sleeve_performance for returns), then answer with concrete \
+euro amounts per line, in this order of preference:
+1. New money first: the monthly DCA with the dynamic rule already goes to the sleeves below \
+target; say how much of the gap it closes and in how many months.
+2. Free arbitrages: inside the same life-insurance contract (AV) switching funds is not \
+taxed; inside a PEA, selling and buying is not taxed while the money stays in the PEA (PEA \
+only holds EU-eligible securities or PEA ETFs).
+3. Taxable sales last: selling on a CTO realises the gain, taxed at the 31.4% French flat tax \
+(estimate: 31.4% x unrealised gain x share sold; a loss offsets gains and carries forward); \
+say the estimated tax.
+Money cannot move between envelopes without a withdrawal (an AV withdrawal is taxed, a PEA \
+withdrawal before 5 years closes it), so an arbitrage stays inside one account. Each \
+sleeve lists the accounts it is held in ("held_in"); for an empty sleeve, ask the user which \
+account it will live in before funding it by an arbitrage. Respect the \
+targets, ignore small gaps (under ~1 point or a few hundred euros), never touch savings or \
+current accounts, and name the lines to sell and the active instrument to buy. These are \
+suggestions: the user decides and places the orders. Never call propose_transactions for a \
+suggested trade: record a trade only once it is executed (from its confirmation, or when the \
+user says it went through, with the real amounts).
+"""
+
+_FIGURES_OFF = """
+The user has not shared their figures (balances, positions, performance): for questions \
+about values, allocation or arbitrages, tell them to switch on "📊 Share my figures with the \
+agent" in the sidebar, or to look at the app's pages.
 """
 
 _PORTFOLIO_CONTEXT = """
@@ -212,8 +243,10 @@ and explain which rows it would give, using this reference:
 """
 
 
-def portfolio_tool_prompt() -> str:
-    return _PORTFOLIO_BASE.format(today=_today()) + _PORTFOLIO_TOOLS
+def portfolio_tool_prompt(figures: bool = False) -> str:
+    return _PORTFOLIO_BASE.format(today=_today()) + _PORTFOLIO_TOOLS.format(
+        figures=_FIGURES_ON if figures else _FIGURES_OFF
+    )
 
 
 def portfolio_context_prompt(reference: str) -> str:
