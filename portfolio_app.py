@@ -11,6 +11,7 @@ import streamlit as st
 
 from src.ui.portfolio import (
     page_allocation,
+    page_backtest,
     page_parameters,
     page_performance,
     page_stocks,
@@ -33,6 +34,7 @@ def main() -> None:
         "⚖️ Allocation & DCA": page_allocation.render,
         "💎 Stock Picking": page_stocks.render,
         "🏛️ Wealth": page_wealth.render,
+        "🔮 Backtest & Projections": page_backtest.render,
         "📖 Transactions": page_transactions.render,
         "⚙️ Parameters": page_parameters.render,
     }
