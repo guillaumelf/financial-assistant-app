@@ -59,6 +59,7 @@ def positions(
     tx = transactions[transactions["instrument_id"].notna()].copy()
     tx["instrument_id"] = tx["instrument_id"].astype(int)
     tx = tx.sort_values(["date", "id"])
+    is_manual = instruments.set_index("id")["pricing"].eq("manual").to_dict()
     rows: dict[tuple[int, int], dict[str, float]] = {}
     for r in tx.itertuples(index=False):
         sign = UNIT_SIGN.get(r.kind)
@@ -67,6 +68,16 @@ def positions(
         key = (int(r.account_id), int(r.instrument_id))
         pos = rows.setdefault(key, {"units": 0.0, "cost": 0.0})
         qty = float(r.quantity) if pd.notna(r.quantity) else 0.0
+        if qty == 0.0 and is_manual.get(int(r.instrument_id)):
+            # Manual line without units (e.g. a whole sleeve held as one line): units and
+            # cost = net euros invested; a sale takes its amount off, a fee changes nothing.
+            if r.kind in ("Opening", "Buy"):
+                pos["units"] += float(r.amount)
+                pos["cost"] += float(r.amount)
+            elif r.kind == "Sell":
+                pos["cost"] = max(pos["cost"] - float(r.amount), 0.0)
+                pos["units"] = pos["cost"]
+            continue
         if r.kind in ("Opening", "Buy"):
             pos["units"] += qty
             pos["cost"] += float(r.amount)
@@ -77,8 +88,9 @@ def positions(
     if not rows:
         return _empty_positions()
     df = pd.DataFrame([{"account_id": a, "instrument_id": i, **v} for (a, i), v in rows.items()])
-    df = df[df["units"] > QTY_EPS]
     info = instruments.set_index("id")
+    # A manual line stays listed while it has units or a valuation (checked below).
+    df = df[(df["units"] > QTY_EPS) | df["instrument_id"].map(info["pricing"]).eq("manual")]
     df["instrument"] = df["instrument_id"].map(info["name"])
     df["sleeve_id"] = df["instrument_id"].map(info["sleeve_id"]).astype(int)
     df["sleeve"] = df["instrument_id"].map(info["sleeve"])
@@ -95,7 +107,10 @@ def positions(
         df.loc[idx, ["value", "price_date"]] = _manual_value(
             int(df.loc[idx, "account_id"]), int(df.loc[idx, "instrument_id"]), tx, valuations
         )
-    df.loc[manual, "price"] = df.loc[manual, "value"] / df.loc[manual, "units"]
+    df = df[~manual | (df["units"] > QTY_EPS) | (df["value"].fillna(0.0) > QTY_EPS)].copy()
+    manual = df["pricing"] == "manual"
+    units = df["units"].where(df["units"] > QTY_EPS)
+    df.loc[manual, "price"] = df.loc[manual, "value"] / units[manual]
     df["gain"] = df["value"] - df["cost"]
     df["gain_pct"] = np.where(df["cost"] > 0, df["gain"] / df["cost"], np.nan)
     return df.reset_index(drop=True)

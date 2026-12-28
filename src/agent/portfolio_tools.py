@@ -28,7 +28,8 @@ from src.portfolio.snapshot import Snapshot, build_snapshot
 logger = logging.getLogger(__name__)
 
 KIND_RULES = {
-    "Buy": "purchase: amount = total euros paid INCLUDING fees; quantity = units bought",
+    "Buy": "purchase: amount = total euros paid INCLUDING fees; quantity = units bought "
+    "(none for a manually valued line: euro fund, SCPI, Enhanced Brown global line)",
     "Sell": "sale: amount = net euros received AFTER fees; quantity = units sold",
     "Dividend": "income paid out in cash (stock dividend, SCPI rent); no quantity",
     "Interest": "income credited to the line itself (euro fund, savings account)",
@@ -416,6 +417,7 @@ class PortfolioToolbox:
         names = {int(v): k for k, v in accounts.items()}
         kinds = {k.casefold(): k for k in KINDS}
         existing = self.db.transactions()
+        manual = self.db.manual_instrument_ids()
         rows, errors, new = [], [], []
         for n, raw in enumerate(transactions, start=1):
             try:
@@ -446,7 +448,7 @@ class PortfolioToolbox:
                     comment=str(raw.get("comment") or "").strip(),
                     warnings=tuple(w for w in [warning] if w),
                 )
-                row.transaction().validate()
+                row.transaction().validate(manual=iid in manual)
                 if self._duplicate(row, existing):
                     row = replace(row, warnings=(*row.warnings, DUPLICATE_WARNING))
                 rows.append(row)

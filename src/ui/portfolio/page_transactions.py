@@ -11,7 +11,8 @@ from src.portfolio.db import KINDS, PortfolioDataError, PortfolioDB, Transaction
 from src.ui.portfolio.common import EURO, editor_key, flash, get_db, reset_editor, show_flash
 
 KIND_HELP = (
-    "Buy / Sell: amount paid or received (fees included), quantity of the instrument. "
+    "Buy / Sell: amount paid or received (fees included), quantity of the instrument "
+    "(optional on manually valued lines: euro fund, SCPI, a global sleeve line). "
     "Dividend: income paid out to you (stock dividend, SCPI rent) — counted in the sleeve's "
     "gain. Interest: income credited to the line itself (euro fund, savings account). Fee: "
     "fee taken from the position. Deposit / Withdrawal: savings accounts. Opening: a "
@@ -56,7 +57,11 @@ def _render_form(db: PortfolioDB) -> None:
         kind = c2.selectbox("Type", KINDS, help=KIND_HELP)
         amount = c3.number_input("Amount (€)", min_value=0.0, step=10.0, format="%.2f")
         quantity = c4.number_input(
-            "Quantity", min_value=0.0, step=1.0, format="%.6f", help="Units bought or sold"
+            "Quantity",
+            min_value=0.0,
+            step=1.0,
+            format="%.6f",
+            help="Units bought or sold (leave 0 on a manually valued line)",
         )
         comment = st.text_input("Comment", placeholder="DCA, arbitrage…")
         if st.form_submit_button("💾 Save transaction"):

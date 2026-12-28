@@ -62,6 +62,41 @@ def test_positions_average_cost_and_manual_value():
     assert scpi["price_date"] == date(2026, 4, 15)
 
 
+def test_manual_line_without_quantity():
+    # A whole sleeve held as one manual line: deposits / withdrawals in euros, no units.
+    tx = _tx(
+        [
+            (date(2026, 1, 2), 2, 20, 2, "Buy", 1000.0, None),
+            (date(2026, 2, 2), 2, 20, 2, "Buy", 500.0, None),
+            (date(2026, 5, 2), 2, 20, 2, "Sell", 300.0, None),
+        ]
+    )
+    no_prices = pd.DataFrame(columns=["id", "price", "price_date"])
+    vals = pd.DataFrame(
+        {"account_id": [2], "instrument_id": [2], "date": [date(2026, 4, 30)], "value": [1800.0]}
+    )
+    line = an.positions(tx, INSTRUMENTS, no_prices, vals).iloc[0]
+    assert line["cost"] == pytest.approx(1200.0)  # net invested: 1000 + 500 - 300
+    assert line["value"] == pytest.approx(1800.0 - 300.0)  # valuation - later withdrawal
+    assert line["gain"] == pytest.approx(300.0)
+    # Fully withdrawn but still valued above zero: the line stays listed.
+    tx2 = _tx([(date(2026, 1, 2), 2, 20, 2, "Buy", 100.0, None),
+               (date(2026, 3, 2), 2, 20, 2, "Sell", 150.0, None)])  # fmt: skip
+    vals2 = pd.DataFrame(
+        {"account_id": [2], "instrument_id": [2], "date": [date(2026, 3, 31)], "value": [20.0]}
+    )
+    assert an.positions(tx2, INSTRUMENTS, no_prices, vals2)["value"].tolist() == [20.0]
+
+
+def test_manual_trade_needs_no_quantity():
+    from src.portfolio.db import PortfolioDataError, Transaction
+
+    buy = Transaction(date(2026, 1, 2), 1, 20, "Buy", 100.0, instrument_id=2)
+    buy.validate(manual=True)
+    with pytest.raises(PortfolioDataError):
+        buy.validate()
+
+
 def test_unpriced_and_unvalued_lines_are_nan():
     tx = _tx(
         [

@@ -120,14 +120,20 @@ class Transaction:
     comment: str = ""
     source: str = "manual"
 
-    def validate(self) -> None:
+    def validate(self, manual: bool = False) -> None:
+        """``manual``: the instrument is valued by hand (euro fund, SCPI, a global sleeve
+        line) - a Buy / Sell / Opening needs no quantity there."""
         if self.kind not in KINDS:
             raise PortfolioDataError(f"Unknown transaction type {self.kind!r}")
         if not math.isfinite(self.amount) or self.amount < 0:
             raise PortfolioDataError("The amount must be a positive number of euros")
         if self.quantity is not None and not math.isfinite(self.quantity):
             raise PortfolioDataError("The quantity must be a number")
-        needs_quantity = self.kind in ("Buy", "Sell", "Opening") and self.instrument_id is not None
+        needs_quantity = (
+            self.kind in ("Buy", "Sell", "Opening")
+            and self.instrument_id is not None
+            and not manual
+        )
         if needs_quantity and (self.quantity is None or self.quantity <= 0):
             raise PortfolioDataError(f"A {self.kind.lower()} of an instrument needs a quantity")
         if self.kind == "Opening" and self.instrument_id is None:
@@ -330,8 +336,13 @@ class PortfolioDB:
             )
             return int(cur.lastrowid)
 
+    def manual_instrument_ids(self) -> set[int]:
+        """Instruments valued by hand (no quantity needed on their trades)."""
+        inst = self.instruments()
+        return set(inst.loc[inst["pricing"] == "manual", "id"].astype(int))
+
     def add_transaction(self, tx: Transaction) -> int:
-        tx.validate()
+        tx.validate(manual=tx.instrument_id in self.manual_instrument_ids())
         with self._conn() as conn:
             return self._insert_transaction(conn, tx)
 
@@ -341,8 +352,9 @@ class PortfolioDB:
         """Add several transactions at once (all or nothing), after creating
         ``new_instruments`` (dicts: name, sleeve_id, ticker, isin). A transaction whose
         ``instrument_id`` is negative refers to ``new_instruments[-instrument_id - 1]``."""
+        manual = self.manual_instrument_ids()
         for tx in txs:
-            tx.validate()
+            tx.validate(manual=tx.instrument_id in manual)
         with self._conn() as conn:
             created = []
             for spec in new_instruments:
@@ -583,6 +595,7 @@ class PortfolioDB:
         """
         current = self.transactions().set_index("id")
         changed: list[tuple[int, Transaction]] = []
+        manual = self.manual_instrument_ids()
         for r in edited.itertuples(index=False):
             old = current.loc[int(r.id)]
             quantity = _none(r.quantity)
@@ -597,7 +610,7 @@ class PortfolioDB:
                 comment=str(_none(r.comment) or ""),
                 source=str(old["source"]),
             )
-            tx.validate()
+            tx.validate(manual=tx.instrument_id in manual)
             before = (
                 old["date"],
                 int(old["account_id"]),
