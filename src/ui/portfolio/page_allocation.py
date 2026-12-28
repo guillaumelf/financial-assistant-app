@@ -141,7 +141,12 @@ def _dca(snap: Snapshot, alloc: pd.DataFrame, monthly: float) -> None:
             "name": "Sleeve",
             "target": st.column_config.NumberColumn("Target", format="percent"),
             "actual": st.column_config.NumberColumn("Actual", format="percent"),
-            "shortfall": st.column_config.NumberColumn("Shortfall", format=EURO),
+            "shortfall": st.column_config.NumberColumn(
+                "Shortfall",
+                format=EURO,
+                help="Target value − current value: positive = below target (gets the DCA "
+                "first), negative = above target (gets nothing until the gaps are filled).",
+            ),
             "dca": st.column_config.NumberColumn("Dynamic DCA", format=EURO),
             "fixed": st.column_config.NumberColumn("Fixed DCA", format=EURO),
             "after": st.column_config.NumberColumn("Weight after", format="percent"),
@@ -151,7 +156,7 @@ def _dca(snap: Snapshot, alloc: pd.DataFrame, monthly: float) -> None:
             "held_in": "Held in",
         },
     )
-    gap = float(plan["shortfall"].sum())
+    gap = float(plan["shortfall"].clip(lower=0.0).sum())  # money missing below target
     st.caption(
         f"Total shortfall € {gap:,.0f}: "
         + (

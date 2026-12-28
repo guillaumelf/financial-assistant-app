@@ -13,7 +13,8 @@ Conventions (amounts are positive euros, the transaction type gives the directio
   purchase in another). ``Opening`` is not a flow (positions held before the log), ``Fee`` and
   ``Interest`` change the value only. Gain = value + money out - money in; the money-weighted
   annual return (XIRR) uses the dated flows and today's value.
-* **Next DCA** (the spreadsheet rule): shortfall_i = max(0, target_i x V - value_i) over the
+* **Next DCA** (the spreadsheet rule): shortfall_i = target_i x V - value_i (negative = above
+  target, then left out), only its positive part used, over the
   sleeves of the portfolio. If the total shortfall is below the monthly DCA, every shortfall is
   filled and the rest is spread by target weight; otherwise the DCA goes to the underweight
   sleeves pro rata to their shortfall.
@@ -223,16 +224,19 @@ def next_dca(alloc: pd.DataFrame, monthly: float) -> pd.DataFrame:
     """Split ``monthly`` between the sleeves with the spreadsheet's dynamic rule."""
     df = alloc.copy()
     total = float(df["value"].sum())
-    df["shortfall"] = (df["target"] * total - df["value"]).clip(lower=0.0)
-    gap = float(df["shortfall"].sum())
+    # Signed: positive = below target, negative = above (shown as is); the rule only uses
+    # the positive part.
+    df["shortfall"] = df["target"] * total - df["value"]
+    below = df["shortfall"].clip(lower=0.0)
+    gap = float(below.sum())
     monthly = max(float(monthly), 0.0)
     weights = df["target"] / max(float(df["target"].sum()), 1e-12)  # targets may total < 100%
     if gap <= 1e-9:
         df["dca"] = monthly * weights
     elif gap < monthly:
-        df["dca"] = df["shortfall"] + (monthly - gap) * weights
+        df["dca"] = below + (monthly - gap) * weights
     else:
-        df["dca"] = monthly * df["shortfall"] / gap
+        df["dca"] = monthly * below / gap
     df["after"] = (df["value"] + df["dca"]) / (total + df["dca"].sum()) if total > 0 else 0.0
     return df
 

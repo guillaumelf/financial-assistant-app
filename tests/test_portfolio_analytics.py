@@ -150,6 +150,7 @@ def test_dynamic_dca_pro_rata_to_shortfalls_when_short():
     alloc = _alloc({1: 800.0, 2: 200.0, 3: 0.0}, {1: 0.5, 2: 0.4, 3: 0.1})
     plan = an.next_dca(alloc, 150.0).set_index("id")
     assert plan.loc[1, "dca"] == 0.0
+    assert plan.loc[1, "shortfall"] == pytest.approx(500.0 - 800.0)  # above target: negative
     assert plan.loc[2, "dca"] == pytest.approx(100.0)
     assert plan.loc[3, "dca"] == pytest.approx(50.0)
     assert (plan["after"] > 0).all() and plan["after"].sum() == pytest.approx(1.0)
