@@ -39,11 +39,14 @@ Maintain strict separation between data acquisition, financial calculations, vis
 ├── pyproject.toml
 ├── uv.lock
 ├── app.py                          # Streamlit entrypoint, global config, sidebar (universe + Ollama agent)
+├── portfolio_app.py                # Second entrypoint: Portfolio Tracker (personal investments, local SQLite)
+├── data/                           # git-ignored: Portfolio Tracker database (personal data, never committed)
 ├── config/
 │   ├── watchlists.json             # Custom watchlist (ported from finance.ipynb) + fallback index lists
 │   ├── macro_proxies.json          # Yahoo Finance tickers per region for Gave-Darcet quadrants
 │   ├── stock_picking.json          # Stock Picking: default quality pool, signal rules, IBKR fees
 │   ├── brown_portfolio.json        # Enhanced Brown Portfolio: shared grid + one section per zone
+│   ├── portfolio_defaults.json     # Portfolio Tracker: default sleeves/weights, instruments, legacy labels
 │   ├── mcp_servers.json            # MCP servers exposed to the agent (DuckDuckGo web search by default)
 │   └── llm_providers.json          # Default provider, OpenRouter default/fallback models, limits
 ├── src/
@@ -63,6 +66,9 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   │   ├── quality_history.py      # Point-in-time Quality Scores, past S&P 100, daily eligibility
 │   │   ├── picking_strategy.py     # Strategy settings (agent-editable), data plans per universe
 │   │   └── brown.py                # Enhanced Brown Portfolio: strategy grid, monthly backtest, ranking
+│   ├── portfolio/
+│   │   ├── db.py                   # Portfolio Tracker SQLite store: sleeves, instruments, accounts, transactions
+│   │   └── importer.py             # One-off import of the former Google Sheets (.xlsx exports)
 │   ├── charts/
 │   │   ├── quality_plots.py        # FCF vs Net Income, Historical ROIC, Price vs Net Income
 │   │   ├── timing_plots.py         # Multi-period (10y, 3y, 1y, 6mo) 2x2 Regression Channels + MA200
@@ -85,6 +91,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │       ├── tab_picking.py          # Tab 3: Stock Picking Quality/Value (DCA backtest vs S&P 500)
 │       ├── tab_quadrants.py        # Tab 4: Multi-region Gave-Darcet Macro Quadrants
 │       ├── tab_brown.py            # Tab 5: Enhanced Brown Portfolio simulation & recommendation
+│       ├── portfolio/              # Portfolio Tracker pages (parameters, transactions, ...)
 │       └── sidebar.py              # Universe selector + interactive Ollama Agent chat
 └── tests/
     ├── test_quality.py
@@ -94,6 +101,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
     ├── test_quality_history.py     # Point-in-time scores, S&P history, sell rule, settings
     ├── test_brown*.py               # Brown engine & charts (synthetic markets)
     ├── test_composite.py           # Composite series (blend, splice, FX, hedge, bad ticks)
+    ├── test_portfolio_*.py         # Portfolio Tracker database, import and calculations
     └── test_agent_*.py             # Agent tools, Ollama loop & MCP client (offline fakes)
 ```
 
@@ -217,6 +225,14 @@ Build a persistent assistant in `st.sidebar`:
   - **Images:** the chat input accepts images (paste, drop or attach; PNG/JPEG/WebP/GIF, up to 4, shrunk to 1568 px). They are sent only with their own question (OpenAI `image_url` data URLs on OpenRouter, `images` on Ollama) and replaced by a `[Attached image: name]` placeholder in later turns, so they do not fill the context window. If the chosen model cannot read images (OpenRouter `input_modalities`, Ollama `vision` capability), the question goes to `vision_model` (+ `vision_fallback_models`) in the cloud or to an installed vision model locally (`ollama.vision_models` order); in Auto mode the local fallback becomes a vision model too (or none). A notice names the model used; if no model can read images, the user is told how to get one.
   - **Graceful Fallback:** If the user selects a local Ollama model that does not support native tool calling (e.g., older models returning an API error on `tools`), automatically fall back to **context-injection mode** (injecting a compact Markdown summary of the active tab's data into the system prompt) and notify the user subtly.
 
+### 7. Portfolio Tracker — second app (`portfolio_app.py`, `src/portfolio/`, `src/ui/portfolio/`)
+Replaces the user's Google Sheets tracker for their real investments (built phase by phase). **Personal data stays local:** the SQLite database lives in the git-ignored `data/` folder and the spreadsheet exports (`*.xlsx`) are git-ignored too; the repository is public, so committed config holds no amounts, holdings, brokers or budget.
+- **Sleeves:** each sleeve carries a target weight (editable, total never above 100%, validated in the UI and the database); its instruments — old lines kept without selling and new ones — all count towards it, and new purchases go to its active instrument (e.g. the MSCI World / EM IMI / World Small Cap lines live on in the "FTSE Global All Cap" sleeve, new money into `VGLA.DE`). Default sleeves in `config/portfolio_defaults.json`: FTSE Global All Cap 50%, Enhanced Brown Portfolio 20% (Global EUR ETFs on a life-insurance contract, energy = `NRGW.PA`), Stock Picking 5%, Cash (euro fund) 5%, SCPI 5%, Gold 5%, Momentum 5%, Bitcoin 4%, $MSTR 1%.
+- **Parameters page:** sleeves & targets, active instrument per sleeve, monthly budget (income − expenses = monthly DCA), instruments (Yahoo ticker or manual pricing), accounts (envelope PEA / CTO / AV / savings), import of the former spreadsheets.
+- **Transactions page:** log Buy / Sell / Dividend / Interest / Fee / Deposit / Withdrawal / Opening (positions held before the log; not a cash flow), amounts in euros (positive, the type gives the direction), filterable log with deletion, manual valuations (SCPI, euro fund, savings accounts).
+- **Import:** the old transaction log becomes sleeve-level cash flows (labels mapped by `legacy_labels`; quantities not imported, one label often covered several successive instruments); the stock picking dashboard becomes Stock Picking instruments + opening positions in a "to assign" account.
+- **Planned:** performance, target vs actual allocation, rebalancing & next dynamic DCA, financial wealth, stock picking vs S&P 500 / MSCI World, backtest fixed vs dynamic DCA with wealth projections.
+
 ---
 
 ## Engineering & Performance Standards
@@ -237,5 +253,6 @@ Build a persistent assistant in `st.sidebar`:
 - Sync environment & lockfile: `uv sync`
 - Add a dependency: `uv add <package>` (or `uv add --dev <package>`)
 - Launch Streamlit app: `uv run streamlit run app.py`
+- Launch the Portfolio Tracker: `uv run streamlit run portfolio_app.py`
 - Run test suite: `uv run pytest`
 - Lint & format: `uv run ruff check . && uv run ruff format .`

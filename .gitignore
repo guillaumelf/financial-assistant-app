@@ -10,3 +10,7 @@ __pycache__/
 config/user_watchlist.json
 # Downloaded data caches (SEC EDGAR)
 .cache/
+
+# Portfolio Tracker: personal database and spreadsheet exports (never commit)
+data/
+*.xlsx
