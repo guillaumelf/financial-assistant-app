@@ -194,7 +194,11 @@ each transaction type.
 2. Read the report. For each transaction: trade date (not settlement date), type, account, \
 instrument (match the reference list by ISIN, ticker or name), quantity and the amount in \
 EUROS — Buy = total paid including fees and taxes, Sell = net received after fees; put the \
-fees and any FX rate in the comment.
+fees and any FX rate in the comment. Exception, an ARBITRAGE (sales in one account whose \
+money buys another line in the same account, same day or the same switch order): record the \
+sales GROSS (no fee deducted) and add ALL the fees (of the sales and of the purchase) to the \
+purchase amount, so the fees are counted once, in the cost of the new units; say so in the \
+comments and the recap. If unsure whether trades form an arbitrage, ask.
 3. If something is missing or ambiguous — which account, the euro amount when the report is \
 only in another currency, the sleeve of a new instrument, a partial fill — ask the user \
 instead of guessing. Never invent a number.

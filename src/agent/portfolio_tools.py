@@ -30,7 +30,9 @@ logger = logging.getLogger(__name__)
 KIND_RULES = {
     "Buy": "purchase: amount = total euros paid INCLUDING fees; quantity = units bought "
     "(none for a manually valued line: euro fund, SCPI, Enhanced Brown global line)",
-    "Sell": "sale: amount = net euros received AFTER fees; quantity = units sold",
+    "Sell": "sale: amount = net euros received AFTER fees; quantity = units sold. Arbitrage "
+    "(the sale funds a purchase in the same account): amount = gross euros, its fees added "
+    "to the purchase",
     "Dividend": "income paid out in cash (stock dividend, SCPI rent); no quantity",
     "Interest": "income credited to the line itself (euro fund, savings account)",
     "Fee": "fee taken from a position (quantity only if paid in units, e.g. SCPI shares)",
