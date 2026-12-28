@@ -2,7 +2,7 @@
 
 ## Project Overview
 This project industrializes an exploratory Jupyter Notebook (`finance.ipynb`) into a clean, modular, production-ready **Streamlit** web application for equity decision support.
-All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**, with two approved exceptions: US CPI and euro-area HICP from **FRED** (public CSV, no API key), which Yahoo does not provide — used only to draw the inflation curves of the Enhanced Brown Portfolio; and historical US financial statements from **SEC EDGAR** (XBRL API, no key, `SEC_USER_AGENT` name + e-mail required by the SEC, set by the user in the git-ignored dotenv file) — used only to rebuild point-in-time Quality Scores and the past S&P 100 for the Stock Picking backtest (Yahoo keeps ~4 years of statements; without `SEC_USER_AGENT` the tab falls back to Yahoo). The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
+All market and fundamental data are sourced exclusively from **Yahoo Finance (`yfinance`)**, with two approved exceptions: US CPI and euro-area HICP from **FRED** (public CSV, no API key), which Yahoo does not provide — used only to draw the inflation curves of the Enhanced Brown Portfolio; and historical US financial statements from **SEC EDGAR** (XBRL API, no key, `SEC_USER_AGENT` name + e-mail required by the SEC, set by the user in the git-ignored dotenv file) — used only to rebuild point-in-time Quality Scores and the past S&P 100 for the Stock Picking backtest (Yahoo keeps ~4 years of statements; without `SEC_USER_AGENT` the tab falls back to Yahoo). Third exception, **Portfolio Tracker only** (`portfolio_app.py`): current euro prices by ISIN from **justETF** (unofficial public JSON endpoints of its website, no key; only public ISINs are sent; cached 4h, failures not cached), with Yahoo Finance (converted to euros) as the fallback; backtests keep using Yahoo histories. The UI, codebase, comments, metric labels, and LLM system prompts must be written **entirely in English**.
 
 The project environment, dependencies, and command execution are managed strictly with **`uv`** (`pyproject.toml` + `uv.lock`). Do not use raw `pip`, `venv`, or `requirements.txt`.
 
@@ -53,6 +53,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   ├── data/
 │   │   ├── yf_client.py            # Cached yfinance fetchers, batching/retry logic, MultiIndex cleanup
 │   │   ├── fred_client.py          # Cached FRED CSV fetcher (US CPI, euro-area HICP)
+│   │   ├── justetf_client.py       # justETF euro quotes/history by ISIN (Portfolio Tracker only)
 │   │   ├── composite.py            # Composite series: blend, splice, EUR conversion, FX hedge
 │   │   ├── sec_client.py           # SEC EDGAR XBRL facts & share-count frames (throttled, disk cache)
 │   │   ├── index_history.py        # Point-in-time S&P 500 membership (Wikipedia list + changes)
@@ -68,7 +69,8 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   │   └── brown.py                # Enhanced Brown Portfolio: strategy grid, monthly backtest, ranking
 │   ├── portfolio/
 │   │   ├── db.py                   # Portfolio Tracker SQLite store: sleeves, instruments, accounts, transactions
-│   │   └── importer.py             # One-off import of the former Google Sheets (.xlsx exports)
+│   │   ├── importer.py             # One-off import of the former Google Sheets (.xlsx exports)
+│   │   └── prices.py               # Latest euro prices: justETF by ISIN, Yahoo fallback (FX-converted)
 │   ├── charts/
 │   │   ├── quality_plots.py        # FCF vs Net Income, Historical ROIC, Price vs Net Income
 │   │   ├── timing_plots.py         # Multi-period (10y, 3y, 1y, 6mo) 2x2 Regression Channels + MA200
@@ -228,8 +230,8 @@ Build a persistent assistant in `st.sidebar`:
 ### 7. Portfolio Tracker — second app (`portfolio_app.py`, `src/portfolio/`, `src/ui/portfolio/`)
 Replaces the user's Google Sheets tracker for their real investments (built phase by phase). **Personal data stays local:** the SQLite database lives in the git-ignored `data/` folder and the spreadsheet exports (`*.xlsx`) are git-ignored too; the repository is public, so committed config holds no amounts, holdings, brokers or budget.
 - **Sleeves:** each sleeve carries a target weight (editable, total never above 100%, validated in the UI and the database); its instruments — old lines kept without selling and new ones — all count towards it, and new purchases go to its active instrument (e.g. the MSCI World / EM IMI / World Small Cap lines live on in the "FTSE Global All Cap" sleeve, new money into `VGLA.DE`). Default sleeves in `config/portfolio_defaults.json`: FTSE Global All Cap 50%, Enhanced Brown Portfolio 20% (Global EUR ETFs on a life-insurance contract, energy = `NRGW.PA`), Stock Picking 5%, Cash (euro fund) 5%, SCPI 5%, Gold 5%, Momentum 5%, Bitcoin 4%, $MSTR 1%.
-- **Parameters page:** sleeves & targets, active instrument per sleeve, monthly budget (income − expenses = monthly DCA), instruments (Yahoo ticker or manual pricing), accounts (envelope PEA / CTO / AV / savings), import of the former spreadsheets.
-- **Transactions page:** log Buy / Sell / Dividend / Interest / Fee / Deposit / Withdrawal / Opening (positions held before the log; not a cash flow), amounts in euros (positive, the type gives the direction), filterable log with deletion, manual valuations (SCPI, euro fund, savings accounts).
+- **Parameters page:** sleeves & targets, active instrument per sleeve, monthly budget (income − expenses = monthly DCA), instruments (*market* pricing = justETF euro price by ISIN, Yahoo ticker as the fallback converted with `EUR<CCY>=X`, pence lines / 100; or *manual*), an *Add an asset* form (ISIN / ticker checked), latest-price check, editable accounts (envelope PEA / CTO / AV / savings), import of the former spreadsheets.
+- **Transactions page:** log Buy / Sell / Dividend / Interest / Fee / Deposit / Withdrawal / Opening (positions held before the log; not a cash flow), amounts in euros (positive, the type gives the direction), filterable log editable in place (date, type, account, amount, quantity, comment; each row validated) with deletion, manual valuations (SCPI, euro fund, savings accounts).
 - **Import:** the old transaction log becomes sleeve-level cash flows (labels mapped by `legacy_labels`; quantities not imported, one label often covered several successive instruments); the stock picking dashboard becomes Stock Picking instruments + opening positions in a "to assign" account.
 - **Planned:** performance, target vs actual allocation, rebalancing & next dynamic DCA, financial wealth, stock picking vs S&P 500 / MSCI World, backtest fixed vs dynamic DCA with wealth projections.
 

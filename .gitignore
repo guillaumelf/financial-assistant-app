@@ -12,5 +12,5 @@ config/user_watchlist.json
 .cache/
 
 # Portfolio Tracker: personal database and spreadsheet exports (never commit)
-data/
+/data/
 *.xlsx

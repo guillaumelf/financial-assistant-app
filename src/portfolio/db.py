@@ -27,7 +27,7 @@ ENVELOPES = ("PEA", "CTO", "AV", "Savings", "Current", "Other")
 KINDS = ("Buy", "Sell", "Dividend", "Interest", "Fee", "Deposit", "Withdrawal", "Opening")
 RISKS = ("Offensive", "Defensive")
 ROLES = ("Core", "Satellite")
-PRICING = ("yahoo", "manual")
+PRICING = ("market", "manual")  # market: justETF by ISIN, Yahoo fallback
 BUDGET_KINDS = ("Income", "Expense")
 WEIGHT_EPS = 1e-9
 
@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS instruments (
     ticker TEXT UNIQUE,
     exchange TEXT NOT NULL DEFAULT '',
     sleeve_id INTEGER NOT NULL REFERENCES sleeves(id) ON DELETE RESTRICT,
-    pricing TEXT NOT NULL DEFAULT 'yahoo'
+    pricing TEXT NOT NULL DEFAULT 'market'
 );
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY,
@@ -152,6 +152,8 @@ class PortfolioDB:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as conn:
             conn.executescript(SCHEMA)
+            # Phase 1 databases called market pricing "yahoo".
+            conn.execute("UPDATE instruments SET pricing = 'market' WHERE pricing = 'yahoo'")
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -204,7 +206,7 @@ class PortfolioDB:
                         i.get("ticker"),
                         i.get("exchange", ""),
                         sleeve_ids[i["sleeve"]],
-                        i.get("pricing", "yahoo"),
+                        i.get("pricing", "market"),
                     ),
                 )
             tickers = dict(conn.execute("SELECT ticker, id FROM instruments").fetchall())
@@ -304,7 +306,7 @@ class PortfolioDB:
         ticker: str | None = None,
         isin: str | None = None,
         exchange: str = "",
-        pricing: str = "yahoo",
+        pricing: str = "market",
     ) -> int:
         if pricing not in PRICING:
             raise PortfolioDataError(f"Unknown pricing {pricing!r}")
@@ -463,7 +465,7 @@ class PortfolioDB:
                     ticker,
                     _none(r.exchange) or "",
                     sleeve_ids[r.sleeve],
-                    _none(r.pricing) or "yahoo",
+                    _none(r.pricing) or "market",
                 )
                 if _none(r.id) is None:
                     conn.execute(

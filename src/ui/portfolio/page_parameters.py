@@ -5,6 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from src.data.justetf_client import fetch_eur_quote, is_isin
 from src.data.yf_client import fetch_info, fetch_quote_currency
 from src.portfolio.db import (
     BUDGET_KINDS,
@@ -16,6 +17,7 @@ from src.portfolio.db import (
     PortfolioDB,
 )
 from src.portfolio.importer import import_stock_dashboard, import_tracker
+from src.portfolio.prices import price_table
 from src.ui.portfolio.common import editor_key, flash, get_db, reset_editor, show_flash
 
 
@@ -106,8 +108,9 @@ def _render_active(db: PortfolioDB) -> None:
 def _render_instruments(db: PortfolioDB) -> None:
     st.subheader("🧾 Instruments")
     st.caption(
-        "Yahoo Finance ticker for automatic prices (e.g. VGLA.DE, NRGW.PA); *manual* pricing "
-        "for the SCPI, the euro fund and savings accounts (valued in the Transactions page)."
+        "*Market* pricing: euro price from justETF by ISIN, Yahoo Finance ticker as the "
+        "fallback (e.g. VGLA.DE, NRGW.PA). *Manual* pricing for the SCPI, the euro fund and "
+        "savings accounts (valued in the Transactions page)."
     )
     sleeves = db.sleeves()
     ids = dict(zip(sleeves["name"], sleeves["id"].astype(int), strict=True))
@@ -126,7 +129,7 @@ def _render_instruments(db: PortfolioDB) -> None:
             "exchange": st.column_config.TextColumn("Exchange"),
             "sleeve": st.column_config.SelectboxColumn("Sleeve", options=list(ids), required=True),
             "pricing": st.column_config.SelectboxColumn(
-                "Pricing", options=list(PRICING), default="yahoo", required=True
+                "Pricing", options=list(PRICING), default="market", required=True
             ),
         },
     )
@@ -139,6 +142,32 @@ def _render_instruments(db: PortfolioDB) -> None:
             reset_editor("instruments")
             flash("Instruments saved.")
             st.rerun()
+    _render_prices(db)
+
+
+def _render_prices(db: PortfolioDB) -> None:
+    if not st.toggle("💶 Show latest prices", key="pf_show_prices"):
+        return
+    instruments = db.instruments()
+    with st.spinner("Fetching prices (justETF, then Yahoo Finance)…"):
+        table = price_table(instruments)
+    shown = table.merge(instruments[["id", "name", "isin", "ticker"]], on="id")
+    missing = shown["price"].isna().sum()
+    if missing:
+        st.warning(f"{missing} instrument(s) without a price: check the ISIN or the ticker.")
+    st.dataframe(
+        shown[["name", "isin", "ticker", "price", "price_date", "source"]],
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "name": "Instrument",
+            "isin": "ISIN",
+            "ticker": "Yahoo ticker",
+            "price": st.column_config.NumberColumn("Price", format="€ %.4g"),
+            "price_date": st.column_config.DateColumn("Date", format="DD/MM/YYYY"),
+            "source": "Source",
+        },
+    )
 
 
 def _render_accounts(db: PortfolioDB) -> None:
@@ -230,14 +259,15 @@ def _render_add_instrument(db: PortfolioDB) -> None:
     sleeves = db.sleeves()
     with st.expander("➕ Add an asset", expanded=False), st.form("pf_add_instrument"):
         st.caption(
-            "Yahoo Finance ticker for automatic prices (European listings carry a suffix: "
-            "`.DE` Xetra, `.PA` Paris, `.AS` Amsterdam, `.MI` Milan; US stocks none). Leave it "
-            "empty and choose *manual* pricing for an asset without a quote (SCPI, euro fund)."
+            "*Market* pricing needs an ISIN known by justETF (euro prices) or a Yahoo Finance "
+            "ticker (fallback; European listings carry a suffix: `.DE` Xetra, `.PA` Paris, "
+            "`.AS` Amsterdam, `.MI` Milan; US stocks none). *Manual* pricing for an asset "
+            "without a quote (SCPI, euro fund)."
         )
         c1, c2, c3 = st.columns(3)
-        ticker = c1.text_input("Yahoo ticker", placeholder="e.g. MSFT, ASML.AS, VGLA.DE")
-        name = c2.text_input("Name (default: Yahoo's name)")
-        isin = c3.text_input("ISIN")
+        isin = c1.text_input("ISIN", placeholder="e.g. IE000VAHT5T0")
+        ticker = c2.text_input("Yahoo ticker", placeholder="e.g. MSFT, ASML.AS, VGLA.DE")
+        name = c3.text_input("Name (default: Yahoo's name)")
         c1, c2, c3 = st.columns(3)
         sleeve_id = c1.selectbox(
             "Sleeve",
@@ -247,32 +277,44 @@ def _render_add_instrument(db: PortfolioDB) -> None:
         pricing = c2.selectbox("Pricing", PRICING)
         exchange = c3.text_input("Exchange", placeholder="e.g. Nasdaq, Euronext Paris")
         if st.form_submit_button("➕ Add asset"):
-            ticker = ticker.strip().upper()
-            known = set(db.instruments()["ticker"].dropna())
-            if ticker in known:
-                st.error(f"{ticker} is already an instrument.")
-            elif pricing == "yahoo" and not ticker:
-                st.error("A Yahoo-priced asset needs a ticker (or choose manual pricing).")
-            elif ticker and pricing == "yahoo" and not fetch_quote_currency(ticker):
-                st.error(f"No Yahoo Finance quote for {ticker}: check the suffix.")
+            ticker, isin = ticker.strip().upper(), isin.strip().upper()
+            error = _check_new_asset(db, isin, ticker, pricing)
+            if not error and not name.strip() and ticker:
+                info = fetch_info(ticker)
+                name = info.get("longName") or info.get("shortName") or ticker
+            if not error and not name.strip():
+                error = "Give the asset a name."
+            if error:
+                st.error(error)
             else:
-                if not name.strip() and ticker:
-                    info = fetch_info(ticker)
-                    name = info.get("longName") or info.get("shortName") or ticker
-                if not name.strip():
-                    st.error("Give the asset a name.")
-                else:
-                    db.add_instrument(
-                        name=name.strip(),
-                        sleeve_id=int(sleeve_id),
-                        ticker=ticker or None,
-                        isin=isin.strip().upper() or None,
-                        exchange=exchange.strip(),
-                        pricing=pricing,
-                    )
-                    reset_editor("instruments")
-                    flash(f"{name.strip()} added.")
-                    st.rerun()
+                db.add_instrument(
+                    name=name.strip(),
+                    sleeve_id=int(sleeve_id),
+                    ticker=ticker or None,
+                    isin=isin or None,
+                    exchange=exchange.strip(),
+                    pricing=pricing,
+                )
+                reset_editor("instruments")
+                flash(f"{name.strip()} added.")
+                st.rerun()
+
+
+def _check_new_asset(db: PortfolioDB, isin: str, ticker: str, pricing: str) -> str | None:
+    """Error message for an asset that cannot be added, else None."""
+    if ticker and ticker in set(db.instruments()["ticker"].dropna()):
+        return f"{ticker} is already an instrument."
+    if isin and not is_isin(isin):
+        return f"{isin} is not a valid ISIN (2 letters, 9 characters, 1 digit)."
+    if pricing != "market":
+        return None
+    if not isin and not ticker:
+        return "A market-priced asset needs an ISIN or a Yahoo ticker (or choose manual)."
+    if isin and fetch_eur_quote(isin):
+        return None
+    if ticker and fetch_quote_currency(ticker):
+        return None
+    return "No price found on justETF (ISIN) nor Yahoo Finance (ticker): check them."
 
 
 def _render_import(db: PortfolioDB) -> None:

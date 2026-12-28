@@ -1,5 +1,5 @@
 {
-  "_comment": "Default sleeves and instruments of the Portfolio Tracker (portfolio_app.py), written to the local database on first launch and editable in the app afterwards. No personal data here (the repository is public): accounts, amounts, holdings and the budget live only in the git-ignored local database. A sleeve carries the target weight; its instruments (old and new lines) count towards it, new purchases go to its active instrument. Target weights may never exceed 100% in total.",
+  "_comment": "Market-priced instruments: euro price from justETF by ISIN, Yahoo ticker as the fallback. Default sleeves and instruments of the Portfolio Tracker (portfolio_app.py), written to the local database on first launch and editable in the app afterwards. No personal data here (the repository is public): accounts, amounts, holdings and the budget live only in the git-ignored local database. A sleeve carries the target weight; its instruments (old and new lines) count towards it, new purchases go to its active instrument. Target weights may never exceed 100% in total.",
   "sleeves": [
     {"name": "FTSE Global All Cap", "target": 0.50, "risk": "Offensive", "role": "Core", "asset_class": "Equities", "active": "VGLA.DE"},
     {"name": "Enhanced Brown Portfolio", "target": 0.20, "risk": "Defensive", "role": "Satellite", "asset_class": "Multi-asset", "active": null},
@@ -27,9 +27,9 @@
     {"name": "SCPI", "isin": null, "ticker": "SCPI", "sleeve": "SCPI", "pricing": "manual"},
     {"name": "Amundi Physical Gold", "isin": "FR0013416716", "ticker": "GOLD.PA", "sleeve": "Gold"},
     {"name": "iShares MSCI World Momentum Factor", "isin": "IE00BP3QZ825", "ticker": "IS3R.DE", "sleeve": "Momentum"},
-    {"name": "Bitcoin ETP", "isin": "XS2940466316", "ticker": null, "sleeve": "Bitcoin", "pricing": "manual"},
+    {"name": "Bitcoin ETP", "isin": "XS2940466316", "ticker": null, "sleeve": "Bitcoin"},
     {"name": "Strategy (MicroStrategy)", "isin": "US5949724083", "ticker": "MSTR", "sleeve": "$MSTR"},
-    {"name": "Short term bonds", "isin": "LU1190417599", "ticker": null, "sleeve": "Short Term Bonds", "pricing": "manual"},
+    {"name": "Short term bonds", "isin": "LU1190417599", "ticker": null, "sleeve": "Short Term Bonds"},
     {"name": "Savings account", "isin": null, "ticker": "SAVINGS", "sleeve": "Savings accounts", "pricing": "manual"}
   ],
   "legacy_labels": {
