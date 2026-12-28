@@ -8,8 +8,10 @@ from __future__ import annotations
 import logging
 
 import streamlit as st
+from dotenv import load_dotenv
 
 from src.ui.portfolio import (
+    agent,
     page_allocation,
     page_backtest,
     page_parameters,
@@ -18,6 +20,9 @@ from src.ui.portfolio import (
     page_transactions,
     page_wealth,
 )
+from src.ui.portfolio.common import show_flash
+
+load_dotenv()  # OPENROUTER_API_KEY for the agent, from the git-ignored local file
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -29,6 +34,7 @@ def main() -> None:
         "Personal investments · local database (never leaves this computer) · "
         "prices: justETF, Yahoo Finance"
     )
+    show_flash()  # e.g. transactions just added from the agent's approval card
     pages = {
         "📊 Performance": page_performance.render,
         "⚖️ Allocation & DCA": page_allocation.render,
@@ -41,6 +47,7 @@ def main() -> None:
     # A radio (not st.tabs) so only the open page runs: prices are fetched once per page view.
     choice = st.radio("Page", list(pages), horizontal=True, label_visibility="collapsed")
     pages[choice]()
+    agent.render()  # sidebar chat, after the page so a long answer never delays it
 
 
 if __name__ == "__main__":

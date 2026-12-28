@@ -10,9 +10,9 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -333,30 +333,59 @@ class PortfolioDB:
     def add_transaction(self, tx: Transaction) -> int:
         tx.validate()
         with self._conn() as conn:
-            if tx.instrument_id is not None:
-                row = conn.execute(
-                    "SELECT sleeve_id FROM instruments WHERE id = ?", (tx.instrument_id,)
-                ).fetchone()
-                if row is None:
-                    raise PortfolioDataError("Unknown instrument")
-                if int(row[0]) != tx.sleeve_id:
-                    raise PortfolioDataError("The instrument belongs to another sleeve")
-            cur = conn.execute(
-                "INSERT INTO transactions (date, account_id, sleeve_id, instrument_id, kind,"
-                " amount, quantity, comment, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    tx.date.isoformat(),
-                    tx.account_id,
-                    tx.sleeve_id,
-                    tx.instrument_id,
-                    tx.kind,
-                    float(tx.amount),
-                    tx.quantity,
-                    tx.comment,
-                    tx.source,
-                ),
-            )
-            return int(cur.lastrowid)
+            return self._insert_transaction(conn, tx)
+
+    def add_transactions(
+        self, txs: Sequence[Transaction], new_instruments: Sequence[dict[str, Any]] = ()
+    ) -> list[int]:
+        """Add several transactions at once (all or nothing), after creating
+        ``new_instruments`` (dicts: name, sleeve_id, ticker, isin). A transaction whose
+        ``instrument_id`` is negative refers to ``new_instruments[-instrument_id - 1]``."""
+        for tx in txs:
+            tx.validate()
+        with self._conn() as conn:
+            created = []
+            for spec in new_instruments:
+                cur = conn.execute(
+                    "INSERT INTO instruments (name, ticker, isin, sleeve_id, pricing)"
+                    " VALUES (?, ?, ?, ?, 'market')",
+                    (spec["name"], spec.get("ticker") or None, spec.get("isin") or None,
+                     int(spec["sleeve_id"])),
+                )  # fmt: skip
+                created.append(int(cur.lastrowid))
+            ids = []
+            for tx in txs:
+                if tx.instrument_id is not None and tx.instrument_id < 0:
+                    tx = replace(tx, instrument_id=created[-tx.instrument_id - 1])
+                ids.append(self._insert_transaction(conn, tx))
+            return ids
+
+    @staticmethod
+    def _insert_transaction(conn: sqlite3.Connection, tx: Transaction) -> int:
+        if tx.instrument_id is not None:
+            row = conn.execute(
+                "SELECT sleeve_id FROM instruments WHERE id = ?", (tx.instrument_id,)
+            ).fetchone()
+            if row is None:
+                raise PortfolioDataError("Unknown instrument")
+            if int(row[0]) != tx.sleeve_id:
+                raise PortfolioDataError("The instrument belongs to another sleeve")
+        cur = conn.execute(
+            "INSERT INTO transactions (date, account_id, sleeve_id, instrument_id, kind,"
+            " amount, quantity, comment, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                tx.date.isoformat(),
+                tx.account_id,
+                tx.sleeve_id,
+                tx.instrument_id,
+                tx.kind,
+                float(tx.amount),
+                tx.quantity,
+                tx.comment,
+                tx.source,
+            ),
+        )
+        return int(cur.lastrowid)
 
     def delete_transactions(self, ids: Iterable[int]) -> int:
         ids = [int(i) for i in ids]

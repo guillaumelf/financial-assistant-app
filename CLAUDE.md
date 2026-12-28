@@ -88,16 +88,18 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   │   ├── mcp_client.py           # MCP stdio client: discovers server tools, converts & executes them
 │   │   ├── prompts.py              # System prompts (tool mode / context-injection mode)
 │   │   ├── picking_tools.py        # Stock picking strategy tools (read/change strategy, pool, screen)
+│   │   ├── portfolio_tools.py      # Portfolio Tracker agent: reference names + transaction proposals
 │   │   └── tools.py                # Python tools exposed to the LLM (quality, timing, macro, news, performance)
 │   └── ui/
 │       ├── common.py               # Shared UI helpers (progress batches, styled tables, stock picker)
+│       ├── agent_chat.py           # Agent chat panel shared by both apps (providers, models, memory, images)
 │       ├── tab_quality.py          # Tab 1: Quality Screener + interactive filters + drill-down charts
 │       ├── tab_opportunity.py      # Tab 2: Opportunity Screener + Multi-period Regression Channel plot
 │       ├── tab_picking.py          # Tab 3: Stock Picking Quality/Value (DCA backtest vs S&P 500)
 │       ├── tab_quadrants.py        # Tab 4: Multi-region Gave-Darcet Macro Quadrants
 │       ├── tab_brown.py            # Tab 5: Enhanced Brown Portfolio simulation & recommendation
-│       ├── portfolio/              # Portfolio Tracker pages (parameters, transactions, ...)
-│       └── sidebar.py              # Universe selector + interactive Ollama Agent chat
+│       ├── portfolio/              # Portfolio Tracker pages + agent.py (bookkeeping chat, approval card)
+│       └── sidebar.py              # Universe selector + the main app's agent (spec for agent_chat)
 └── tests/
     ├── test_quality.py
     ├── test_opportunity.py
@@ -107,7 +109,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
     ├── test_brown*.py               # Brown engine & charts (synthetic markets)
     ├── test_composite.py           # Composite series (blend, splice, FX, hedge, bad ticks)
     ├── test_portfolio_*.py         # Portfolio Tracker database, import, prices, calculations, benchmark
-    └── test_agent_*.py             # Agent tools, Ollama loop & MCP client (offline fakes)
+    └── test_agent_*.py             # Agent tools, Ollama loop, MCP client, portfolio agent (offline)
 ```
 
 ---
@@ -242,6 +244,7 @@ Replaces the user's Google Sheets tracker for their real investments (built phas
 - **Allocation & DCA:** target vs actual weights (sleeves at 0% with nothing held are left out), then the month's DCA (budget amount, editable) with the spreadsheet's dynamic rule — shortfall_i = max(0, target_i x V − value_i); total shortfall < DCA → fill every shortfall + spread the rest by target weight (normalised if targets total < 100%), else pro rata to the shortfalls — next to the fixed split, the weight after, the active instrument to buy, its price, ≈ units and where it is held; sleeves without an active instrument (Enhanced Brown, Stock Picking) are split by hand.
 - **Wealth:** financial wealth, invested portfolio vs savings & current accounts, donut by asset class (fixed colour per class), table by account / envelope, detail by class x sleeve x account.
 - **Stock Picking page:** the stocks held with the former dashboard's columns (company, ticker, ISIN, exchange, price €, shares, average cost, value, gain, performance — tinted red/green, full tint at ±50%) + weight and shares per account, a donut of each stock's weight (fixed colour per stock, beyond 8 stocks the 7 largest + "Other"); comparison with the **S&P 500** (`SXR8.DE`) and the **MSCI World** (`EUNL.DE`), accumulating UCITS ETFs in euros (Yahoo histories): every euro put into the sleeve buys the index fund at that day's close (next close on non-trading days) and every euro taken out (sale, dividend paid out) sells it — same money, same dates; value, gain and money-weighted annual return side by side, chart of the shadow index values and net invested; the sleeve's own curve needs stock-level holdings, so it starts at the holdings snapshot / first stock-level trade (older trades can be entered stock by stock from broker statements).
+- **Bookkeeping agent** (sidebar; `src/agent/portfolio_tools.py`, `src/ui/portfolio/agent.py`): same provider / model set-up as the main app (`src/ui/agent_chat.py`: Auto / OpenRouter / Ollama, memory, images; no web search). The user pastes or attaches a broker activity report / trade confirmation and asks to record it. Tools: `get_portfolio_reference` (today, transaction-type rules, account / sleeve / instrument names — **no balances or past amounts**) and `propose_transactions` (rows: date, kind, account, instrument by ISIN / ticker / name, sleeve, amount_eur, quantity, comment; exact or unique partial name matches; all-or-nothing validation with the database rules; dates not in the future; a missing instrument with a sleeve + ISIN / ticker becomes a *new instrument*; possible duplicates flagged). **The agent never writes:** a valid proposal goes to an approval card under the chat (table + warnings); only the user's **✅ Add** click writes it, atomically (`PortfolioDB.add_transactions`, source "agent"; new instruments created in the same transaction); **❌ Discard** drops it. The prompt makes the model ask instead of guessing (account, euro amount of a foreign-currency trade, sleeve of a new instrument) and always show a recap table. In cloud mode a notice states that messages and pasted reports go to OpenRouter; Ollama keeps everything local. `portfolio_app.py` loads the dotenv file for `OPENROUTER_API_KEY`.
 - **Price check:** the Parameters price panel compares each justETF price with the Yahoo close in euros and warns above a 10% gap (a wrong ISIN — e.g. Broadcom's former ISIN pointed to Visa).
 - **Backtest & Projections page** (`dca_backtest.py`, `backtest` section of `config/portfolio_defaults.json`): monthly euro returns per sleeve from a proxy — FTSE Global All Cap = `VT` in euros, Enhanced Brown = winner of the Brown engine (Global EUR zone, tax 0 on the life-insurance contract, cost 0.1%; NRGW tracks the same MSCI World Energy index), euro fund 3%/yr, SCPI 6%/yr (constant), Gold = `4GLD.DE`, Momentum = `XDEM.DE`, Bitcoin = `BTC-EUR` and $MSTR = `MSTR` in euros, both only from 2023-01-01 (targets re-normalised before); Stock Picking and sleeves without a proxy left out (targets re-normalised). Common start = first month of the last proxy (Oct 2014, XDEM). Every month the same amount (budget DCA, editable; optional initial capital) is invested at the start of the month, never sold: **fixed** = split by target weights, **dynamic** = the spreadsheet rule (`next_dca`, shortfalls on the value before the deposit). No tax / fee (same total bought). Shows value, money-weighted return, time-weighted max drawdown, the paths vs money invested, and a robustness table (both methods started every January with ≥ 3 years left). **Projection** from today's invested portfolio + the monthly DCA: 2,000 futures bootstrapped (i.i.d., fixed seed) from the winner's monthly time-weighted returns; p10 / median / p90 fan, optionally in today's euros (inflation input, default 2%), table at 5 / 10 / 20 / 30 years and the chosen horizon.
 

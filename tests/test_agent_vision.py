@@ -22,7 +22,7 @@ from src.agent.vision import (
     prepare_image,
     sniff_mime,
 )
-from src.ui import sidebar
+from src.ui import agent_chat as sidebar
 
 CONFIG = {
     "openrouter": {
