@@ -6,7 +6,8 @@ Conventions (amounts are positive euros, the transaction type gives the directio
   cost, ``Sell`` removes units and the matching share of the cost (average cost method), a
   ``Fee`` with a quantity removes units (e.g. SCPI fees paid in shares).
 * **Value**: market-priced lines = units x latest euro price; manually priced lines = latest
-  valuation, plus purchases minus sales logged after that valuation.
+  valuation, plus purchases and credited interest minus sales and fees logged after that
+  valuation (a euro fund's interest is added to its balance, not paid out).
 * **Cash flows of a sleeve** (performance): ``Buy`` and ``Deposit`` put money in, ``Sell``,
   ``Dividend`` and ``Withdrawal`` take money out (an arbitrage is a sale in one sleeve and a
   purchase in another). ``Opening`` is not a flow (positions held before the log), ``Fee`` and
@@ -30,7 +31,15 @@ import pandas as pd
 INFLOW = {"Buy": 1.0, "Deposit": 1.0, "Sell": -1.0, "Dividend": -1.0, "Withdrawal": -1.0}
 UNIT_SIGN = {"Opening": 1.0, "Buy": 1.0, "Sell": -1.0, "Fee": -1.0}
 QTY_EPS = 1e-9
-VALUE_FLOW = {"Buy": 1.0, "Deposit": 1.0, "Sell": -1.0, "Withdrawal": -1.0}
+# What changes a manually valued line after its last valuation.
+VALUE_FLOW = {
+    "Buy": 1.0,
+    "Deposit": 1.0,
+    "Interest": 1.0,
+    "Sell": -1.0,
+    "Withdrawal": -1.0,
+    "Fee": -1.0,
+}
 
 
 def _signs(kinds: pd.Series, mapping: Mapping[str, float]) -> pd.Series:
@@ -102,7 +111,8 @@ def _empty_positions() -> pd.DataFrame:
 def _manual_value(
     account_id: int, instrument_id: int, tx: pd.DataFrame, valuations: pd.DataFrame
 ) -> tuple[float, date | None]:
-    """Latest valuation + purchases - sales logged after it (NaN if never valued)."""
+    """Latest valuation + purchases and interest - sales and fees logged after it (NaN if
+    never valued)."""
     vals = valuations[
         (valuations["account_id"] == account_id) & (valuations["instrument_id"] == instrument_id)
     ]

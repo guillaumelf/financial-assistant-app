@@ -12,9 +12,10 @@ from src.ui.portfolio.common import EURO, editor_key, flash, get_db, reset_edito
 
 KIND_HELP = (
     "Buy / Sell: amount paid or received (fees included), quantity of the instrument. "
-    "Dividend / Interest: income received. Fee: fee taken from the position. Deposit / "
-    "Withdrawal: savings accounts. Opening: a position held before the log starts (quantity "
-    "and total cost), not a cash flow."
+    "Dividend: income paid out to you (stock dividend, SCPI rent) — counted in the sleeve's "
+    "gain. Interest: income credited to the line itself (euro fund, savings account). Fee: "
+    "fee taken from the position. Deposit / Withdrawal: savings accounts. Opening: a "
+    "position held before the log starts (quantity and total cost), not a cash flow."
 )
 
 

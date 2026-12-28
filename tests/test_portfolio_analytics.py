@@ -39,6 +39,8 @@ def test_positions_average_cost_and_manual_value():
             (date(2026, 1, 2), 2, 20, 2, "Opening", 2000.0, 10.0),
             (date(2026, 4, 1), 2, 20, 2, "Fee", 10.0, 0.05),
             (date(2026, 5, 1), 2, 20, 2, "Buy", 400.0, 2.0),
+            (date(2026, 6, 1), 2, 20, 2, "Interest", 30.0, None),  # credited to the line
+            (date(2026, 6, 2), 2, 20, 2, "Dividend", 25.0, None),  # paid out: value unchanged
             (date(2026, 1, 2), 2, 30, 3, "Opening", 100.0, 1.0),
             (date(2026, 2, 1), 2, 30, 3, "Sell", 120.0, 1.0),  # fully sold
             (date(2026, 2, 1), 2, 10, None, "Buy", 50.0, None),  # sleeve-level flow only
@@ -56,7 +58,7 @@ def test_positions_average_cost_and_manual_value():
     assert world["value"] == pytest.approx(12 * 110.0)
     scpi = pos.loc[2]
     assert scpi["units"] == pytest.approx(11.95)
-    assert scpi["value"] == pytest.approx(2100.0 + 400.0)  # valuation + later purchase
+    assert scpi["value"] == pytest.approx(2100.0 + 400.0 + 30.0)  # + purchase + interest
     assert scpi["price_date"] == date(2026, 4, 15)
 
 
@@ -96,6 +98,7 @@ def test_sleeve_performance_flows():
             (date(2025, 7, 1), 2, 20, None, "Buy", 300.0, None),  # arbitrage in
             (date(2025, 8, 1), 2, 20, None, "Dividend", 20.0, None),
             (date(2025, 9, 1), 2, 20, None, "Fee", 5.0, None),  # value only
+            (date(2025, 12, 31), 2, 20, None, "Interest", 7.0, None),  # value only
             (date(2025, 1, 1), 1, 10, 1, "Opening", 999.0, 1.0),  # not a flow
         ]
     )
