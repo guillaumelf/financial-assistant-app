@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from src.data.yf_client import fetch_quote_currency
+from src.data.yf_client import fetch_info, fetch_quote_currency
 from src.portfolio.db import (
     BUDGET_KINDS,
     ENVELOPES,
@@ -143,66 +143,136 @@ def _render_instruments(db: PortfolioDB) -> None:
 
 def _render_accounts(db: PortfolioDB) -> None:
     st.subheader("🏦 Accounts")
-    accounts = db.accounts()
-    if accounts.empty:
-        st.info("No account yet: add one below or import the former spreadsheet.")
-    else:
-        st.dataframe(
-            accounts[["name", "envelope", "broker"]],
-            hide_index=True,
-            width="stretch",
-            column_config={"name": "Account", "envelope": "Envelope", "broker": "Broker"},
-        )
-    with st.form("pf_account", clear_on_submit=True):
-        c1, c2, c3 = st.columns(3)
-        envelope = c1.selectbox("Envelope", ENVELOPES)
-        broker = c2.text_input("Broker / bank")
-        name = c3.text_input("Name (default: envelope · broker)")
-        if st.form_submit_button("➕ Add account"):
-            name = name.strip() or (f"{envelope} · {broker.strip()}" if broker.strip() else "")
-            if not name:
-                st.error("Give the account a name or a broker.")
-            else:
-                db.get_or_create_account(name, envelope, broker.strip())
-                flash(f"Account {name} added.")
-                st.rerun()
+    st.caption(
+        "Edit a name, envelope or broker in place, add a row for a new account; an account that "
+        "still has transactions cannot be deleted (move them in the transaction log first)."
+    )
+    edited = st.data_editor(
+        db.accounts()[["id", "name", "envelope", "broker"]],
+        key=editor_key("accounts"),
+        num_rows="dynamic",
+        hide_index=True,
+        width="stretch",
+        column_order=["name", "envelope", "broker"],
+        column_config={
+            "name": st.column_config.TextColumn("Account", required=True),
+            "envelope": st.column_config.SelectboxColumn(
+                "Envelope", options=list(ENVELOPES), required=True
+            ),
+            "broker": st.column_config.TextColumn("Broker / bank"),
+        },
+    )
+    if st.button("💾 Save accounts"):
+        try:
+            db.save_accounts(edited)
+        except PortfolioDataError as exc:
+            st.error(str(exc))
+        else:
+            reset_editor("accounts")
+            flash("Accounts saved.")
+            st.rerun()
+
+
+def _budget_lines(db: PortfolioDB) -> list[dict]:
+    key = editor_key("budget_lines")
+    if key not in st.session_state:
+        st.session_state[key] = db.budget()[["label", "kind", "amount"]].to_dict("records")
+    return st.session_state[key]
 
 
 def _render_budget(db: PortfolioDB) -> None:
     st.subheader("💶 Monthly budget → DCA")
     st.caption("Monthly DCA = income − expenses. It feeds the next DCA in the Rebalancing page.")
-    edited = st.data_editor(
-        db.budget()[["id", "label", "kind", "amount"]],
-        key=editor_key("budget"),
-        num_rows="dynamic",
-        hide_index=True,
-        width="stretch",
-        column_order=["label", "kind", "amount"],
-        column_config={
-            "label": st.column_config.TextColumn("Line", required=True),
-            "kind": st.column_config.SelectboxColumn(
-                "Type", options=list(BUDGET_KINDS), required=True
-            ),
-            "amount": st.column_config.NumberColumn(
-                "Monthly amount", min_value=0.0, step=10.0, format="€ %.2f"
-            ),
-        },
-    )
-    sign = edited["kind"].map({"Income": 1.0, "Expense": -1.0}).fillna(0.0)
-    dca = float((sign * edited["amount"].fillna(0.0)).sum())
-    c1, c2 = st.columns([1, 3])
+    lines = _budget_lines(db)
+    version = editor_key("budget_lines")
+    kept: list[dict] = []
+    for i, line in enumerate(lines):
+        c1, c2, c3, c4 = st.columns([3, 1.4, 1.6, 0.5], vertical_alignment="bottom")
+        label = c1.text_input("Line", value=line["label"], key=f"{version}_label_{i}")
+        kind = c2.selectbox(
+            "Type",
+            BUDGET_KINDS,
+            index=BUDGET_KINDS.index(line["kind"]) if line["kind"] in BUDGET_KINDS else 1,
+            key=f"{version}_kind_{i}",
+        )
+        amount = c3.number_input(
+            "Monthly amount (€)",
+            min_value=0.0,
+            value=float(line["amount"] or 0.0),
+            step=10.0,
+            format="%.2f",
+            key=f"{version}_amount_{i}",
+        )
+        removed = c4.checkbox("🗑️", key=f"{version}_del_{i}", help="Remove this line")
+        if not removed:
+            kept.append({"label": label, "kind": kind, "amount": amount})
+    sign = {"Income": 1.0, "Expense": -1.0}
+    dca = sum(sign[x["kind"]] * x["amount"] for x in kept)
+    c1, c2, c3, c4 = st.columns([1, 1, 1, 2], vertical_alignment="center")
     c1.metric("Monthly DCA", f"€ {dca:,.2f}")
-    if dca < 0:
-        c2.warning("Expenses exceed income: nothing to invest this month.")
-    if st.button("💾 Save budget"):
+    if c2.button("➕ Add a line"):
+        lines.append({"label": "", "kind": "Expense", "amount": 0.0})
+        st.rerun()
+    if c3.button("💾 Save budget", type="primary"):
         try:
-            db.save_budget(edited)
+            db.save_budget(pd.DataFrame(kept, columns=["label", "kind", "amount"]))
         except PortfolioDataError as exc:
             st.error(str(exc))
         else:
-            reset_editor("budget")
+            reset_editor("budget_lines")
             flash("Budget saved.")
             st.rerun()
+    if dca < 0:
+        c4.warning("Expenses exceed income: nothing to invest this month.")
+
+
+def _render_add_instrument(db: PortfolioDB) -> None:
+    sleeves = db.sleeves()
+    with st.expander("➕ Add an asset", expanded=False), st.form("pf_add_instrument"):
+        st.caption(
+            "Yahoo Finance ticker for automatic prices (European listings carry a suffix: "
+            "`.DE` Xetra, `.PA` Paris, `.AS` Amsterdam, `.MI` Milan; US stocks none). Leave it "
+            "empty and choose *manual* pricing for an asset without a quote (SCPI, euro fund)."
+        )
+        c1, c2, c3 = st.columns(3)
+        ticker = c1.text_input("Yahoo ticker", placeholder="e.g. MSFT, ASML.AS, VGLA.DE")
+        name = c2.text_input("Name (default: Yahoo's name)")
+        isin = c3.text_input("ISIN")
+        c1, c2, c3 = st.columns(3)
+        sleeve_id = c1.selectbox(
+            "Sleeve",
+            sleeves["id"].astype(int),
+            format_func=dict(zip(sleeves["id"], sleeves["name"], strict=True)).get,
+        )
+        pricing = c2.selectbox("Pricing", PRICING)
+        exchange = c3.text_input("Exchange", placeholder="e.g. Nasdaq, Euronext Paris")
+        if st.form_submit_button("➕ Add asset"):
+            ticker = ticker.strip().upper()
+            known = set(db.instruments()["ticker"].dropna())
+            if ticker in known:
+                st.error(f"{ticker} is already an instrument.")
+            elif pricing == "yahoo" and not ticker:
+                st.error("A Yahoo-priced asset needs a ticker (or choose manual pricing).")
+            elif ticker and pricing == "yahoo" and not fetch_quote_currency(ticker):
+                st.error(f"No Yahoo Finance quote for {ticker}: check the suffix.")
+            else:
+                if not name.strip() and ticker:
+                    info = fetch_info(ticker)
+                    name = info.get("longName") or info.get("shortName") or ticker
+                if not name.strip():
+                    st.error("Give the asset a name.")
+                else:
+                    db.add_instrument(
+                        name=name.strip(),
+                        sleeve_id=int(sleeve_id),
+                        ticker=ticker or None,
+                        isin=isin.strip().upper() or None,
+                        exchange=exchange.strip(),
+                        pricing=pricing,
+                    )
+                    reset_editor("instruments")
+                    flash(f"{name.strip()} added.")
+                    st.rerun()
 
 
 def _render_import(db: PortfolioDB) -> None:
@@ -264,6 +334,7 @@ def render() -> None:
     _render_budget(db)
     st.divider()
     _render_instruments(db)
+    _render_add_instrument(db)
     st.divider()
     _render_accounts(db)
     _render_import(db)

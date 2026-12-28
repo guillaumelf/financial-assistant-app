@@ -3,9 +3,9 @@
 * Portfolio tracker: the transaction log becomes sleeve-level cash flows (the old labels map to
   sleeves through ``legacy_labels``; quantities are not imported because one label often covered
   several successive instruments), and the budget table fills the budget.
-* Stock picking dashboard: each stock becomes an instrument of the "Stock Picking" sleeve; held
-  lines become opening positions (shares, average cost) in a placeholder account until the
-  broker statements are entered stock by stock.
+* Stock picking dashboard: each held stock becomes an instrument of the "Stock Picking" sleeve
+  with an opening position (shares, average cost) in a placeholder account, to be moved to the
+  right account in the transaction log; lines without shares (sold) are left out.
 """
 
 from __future__ import annotations
@@ -194,8 +194,10 @@ def import_stock_dashboard(
         ticker = _text(row.get("Ticker")).upper()
         if not ticker:
             continue
+        shares, cost = row.get("Nombre de parts"), row.get("PRU (€)")
+        if not shares or not cost:
+            continue  # not held any more (sold): no instrument
         exchange = _text(row.get("Place Boursière"))
-        isin = _text(row.get("Code ISIN"))
         symbol = resolve(ticker_candidates(ticker, exchange))
         if symbol is None:
             report.skipped.append(f"Row {n}: no Yahoo quote for {ticker}")
@@ -204,13 +206,10 @@ def import_stock_dashboard(
             name=_text(row.get("Entreprise")) or ticker,
             sleeve_id=sleeve_id,
             ticker=symbol,
-            isin=isin or None,
+            isin=_text(row.get("Code ISIN")) or None,
             exchange=exchange,
         )
         report.instruments += 1
-        shares, cost = row.get("Nombre de parts"), row.get("PRU (€)")
-        if not shares or not cost:
-            continue  # watchlist line, not held
         if account_id is None:
             account_id = db.get_or_create_account(UNASSIGNED_ACCOUNT, "Other")
             report.accounts.add(UNASSIGNED_ACCOUNT)

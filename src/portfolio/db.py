@@ -505,6 +505,87 @@ class PortfolioDB:
                     (str(r.label).strip(), r.kind, float(amount), order),
                 )
 
+    def save_accounts(self, edited: pd.DataFrame) -> None:
+        """Upsert the edited account table; an account with transactions cannot be deleted."""
+        rows = edited.dropna(subset=["name"])
+        rows = rows[rows["name"].astype(str).str.strip() != ""]
+        if rows["name"].str.strip().duplicated().any():
+            raise PortfolioDataError("Two accounts have the same name")
+        bad = set(rows["envelope"].dropna()) - set(ENVELOPES)
+        if bad or rows["envelope"].isna().any():
+            raise PortfolioDataError(f"Each account needs an envelope among {', '.join(ENVELOPES)}")
+        with self._conn() as conn:
+            keep = {int(i) for i in rows["id"].dropna()}
+            existing = {r[0] for r in conn.execute("SELECT id FROM accounts")}
+            for aid in existing - keep:
+                try:
+                    conn.execute("DELETE FROM accounts WHERE id = ?", (aid,))
+                except sqlite3.IntegrityError as exc:
+                    raise PortfolioDataError(
+                        "An account that has transactions cannot be deleted"
+                    ) from exc
+            for r in rows.itertuples(index=False):
+                values = (str(r.name).strip(), r.envelope, str(_none(r.broker) or "").strip())
+                if _none(r.id) is None:
+                    conn.execute(
+                        "INSERT INTO accounts (name, envelope, broker) VALUES (?, ?, ?)", values
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE accounts SET name = ?, envelope = ?, broker = ? WHERE id = ?",
+                        (*values, int(r.id)),
+                    )
+
+    def update_transactions(self, edited: pd.DataFrame) -> int:
+        """Apply edits of existing transactions (date, account, type, amount, quantity, comment).
+
+        Every row is validated like a new transaction; nothing is written if one is invalid.
+        """
+        current = self.transactions().set_index("id")
+        changed: list[tuple[int, Transaction]] = []
+        for r in edited.itertuples(index=False):
+            old = current.loc[int(r.id)]
+            quantity = _none(r.quantity)
+            tx = Transaction(
+                date=pd.Timestamp(r.date).date(),
+                account_id=int(r.account_id),
+                sleeve_id=int(old["sleeve_id"]),
+                instrument_id=None if pd.isna(old["instrument_id"]) else int(old["instrument_id"]),
+                kind=str(r.kind),
+                amount=float(_none(r.amount) or 0.0),
+                quantity=None if quantity is None else float(quantity),
+                comment=str(_none(r.comment) or ""),
+                source=str(old["source"]),
+            )
+            tx.validate()
+            before = (
+                old["date"],
+                int(old["account_id"]),
+                old["kind"],
+                float(old["amount"]),
+                _none(old["quantity"]),
+                old["comment"],
+            )
+            after = (tx.date, tx.account_id, tx.kind, tx.amount, tx.quantity, tx.comment)
+            if before != after:
+                changed.append((int(r.id), tx))
+        with self._conn() as conn:
+            for tid, tx in changed:
+                conn.execute(
+                    "UPDATE transactions SET date = ?, account_id = ?, kind = ?, amount = ?,"
+                    " quantity = ?, comment = ? WHERE id = ?",
+                    (
+                        tx.date.isoformat(),
+                        tx.account_id,
+                        tx.kind,
+                        tx.amount,
+                        tx.quantity,
+                        tx.comment,
+                        tid,
+                    ),
+                )
+        return len(changed)
+
 
 def load_defaults(path: Path = DEFAULTS_PATH) -> dict[str, Any]:
     with path.open(encoding="utf-8") as fh:

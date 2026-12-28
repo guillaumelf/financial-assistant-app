@@ -2,7 +2,7 @@
   "_comment": "Default sleeves and instruments of the Portfolio Tracker (portfolio_app.py), written to the local database on first launch and editable in the app afterwards. No personal data here (the repository is public): accounts, amounts, holdings and the budget live only in the git-ignored local database. A sleeve carries the target weight; its instruments (old and new lines) count towards it, new purchases go to its active instrument. Target weights may never exceed 100% in total.",
   "sleeves": [
     {"name": "FTSE Global All Cap", "target": 0.50, "risk": "Offensive", "role": "Core", "asset_class": "Equities", "active": "VGLA.DE"},
-    {"name": "Enhanced Brown Portfolio", "target": 0.20, "risk": "Defensive", "role": "Core", "asset_class": "Multi-asset", "active": null},
+    {"name": "Enhanced Brown Portfolio", "target": 0.20, "risk": "Defensive", "role": "Satellite", "asset_class": "Multi-asset", "active": null},
     {"name": "Stock Picking", "target": 0.05, "risk": "Offensive", "role": "Satellite", "asset_class": "Equities", "active": null},
     {"name": "Cash (Euro fund)", "target": 0.05, "risk": "Defensive", "role": "Core", "asset_class": "Cash", "active": "EURO-FUND"},
     {"name": "SCPI", "target": 0.05, "risk": "Defensive", "role": "Core", "asset_class": "Real estate", "active": "SCPI"},
@@ -48,7 +48,7 @@
     "Cash": "Savings accounts"
   },
   "budget": [
-    {"label": "Net monthly salary", "kind": "Income"},
+    {"label": "Disposable income", "kind": "Income"},
     {"label": "Current expenses", "kind": "Expense"},
     {"label": "Leisure / travel", "kind": "Expense"}
   ]

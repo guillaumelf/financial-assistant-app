@@ -259,9 +259,50 @@ def test_import_stock_dashboard(db, tmp_path):
     report = import_stock_dashboard(
         db, path, lambda c: next((t for t in c if t in known), None), as_of=date(2026, 12, 28)
     )
-    assert report.instruments == 3 and report.openings == 2 and len(report.skipped) == 1
+    assert report.instruments == 2 and report.openings == 2 and len(report.skipped) == 1
+    assert "MA" not in set(db.instruments()["ticker"])  # sold line left out
     inst = db.instruments().set_index("ticker")
     assert inst.loc["ASML.AS", "sleeve"] == "Stock Picking"
     tx = db.transactions()
     assert set(tx["kind"]) == {"Opening"} and set(tx["account"]) == {UNASSIGNED_ACCOUNT}
     assert tx.set_index("ticker").loc["MSFT", "amount"] == pytest.approx(600.0)
+
+
+def test_save_accounts_rename_add_and_guard(db):
+    ids = _ids(db)
+    acc = db.get_or_create_account("CTO · Old", "CTO", "Old")
+    db.add_transaction(Transaction(date(2026, 1, 2), acc, ids["Gold"], "Buy", 100.0, comment="x"))
+    edited = db.accounts()
+    edited.loc[edited["id"] == acc, "broker"] = "Kept"
+    new = {"id": None, "name": "CTO · New", "envelope": "CTO", "broker": "New"}
+    db.save_accounts(pd.concat([edited, pd.DataFrame([new])], ignore_index=True))
+    a = db.accounts().set_index("name")
+    assert a.loc["CTO · Old", "broker"] == "Kept" and "CTO · New" in a.index
+    with pytest.raises(PortfolioDataError, match="cannot be deleted"):
+        db.save_accounts(db.accounts()[db.accounts()["id"] != acc])
+    bad = db.accounts()
+    bad.loc[:, "envelope"] = "Wallet"
+    with pytest.raises(PortfolioDataError, match="envelope"):
+        db.save_accounts(bad)
+
+
+def test_update_transactions_moves_account_and_validates(db):
+    ids = _ids(db)
+    old = db.get_or_create_account("To assign", "Other")
+    new = db.get_or_create_account("CTO · New", "CTO", "New")
+    msft = db.add_instrument("Microsoft", ids["Stock Picking"], ticker="MSFT")
+    db.add_transaction(
+        Transaction(date(2026, 12, 28), old, ids["Stock Picking"], "Opening", 600.0, msft, 2.0)
+    )
+    db.add_transaction(Transaction(date(2026, 12, 1), old, ids["Gold"], "Buy", 50.0))
+    edited = db.transactions()
+    edited.loc[edited["kind"] == "Opening", "account_id"] = new
+    assert db.update_transactions(edited) == 1  # unchanged row not rewritten
+    tx = db.transactions().set_index("kind")
+    assert tx.loc["Opening", "account"] == "CTO · New"
+    assert tx.loc["Opening", "instrument"] == "Microsoft"  # sleeve/instrument kept
+    broken = db.transactions()
+    broken.loc[broken["kind"] == "Opening", "quantity"] = None
+    with pytest.raises(PortfolioDataError):
+        db.update_transactions(broken)
+    assert db.transactions().set_index("kind").loc["Opening", "quantity"] == 2.0

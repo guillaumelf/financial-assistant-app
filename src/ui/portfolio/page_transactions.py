@@ -103,13 +103,17 @@ def _render_log(db: PortfolioDB) -> None:
         mask &= (tx["date"] >= period[0]) & (tx["date"] <= period[1])
     shown = tx[mask].copy()
     shown.insert(0, "delete", False)
-    st.caption(f"{len(shown)} of {len(tx)} transactions · tick rows to delete them.")
+    account_names = dict(zip(db.accounts()["name"], db.accounts()["id"].astype(int), strict=True))
+    st.caption(
+        f"{len(shown)} of {len(tx)} transactions · edit the date, type, account, amount, "
+        "quantity or comment in place, or tick rows to delete them."
+    )
     edited = st.data_editor(
         shown,
         key=editor_key("log"),
         hide_index=True,
         width="stretch",
-        disabled=[c for c in shown.columns if c != "delete"],
+        disabled=["sleeve", "instrument", "source"],
         column_order=[
             "delete",
             "date",
@@ -124,19 +128,33 @@ def _render_log(db: PortfolioDB) -> None:
         ],
         column_config={
             "delete": st.column_config.CheckboxColumn("🗑️", width="small"),
-            "date": st.column_config.DateColumn("Date", format="DD/MM/YYYY"),
-            "kind": "Type",
+            "date": st.column_config.DateColumn("Date", format="DD/MM/YYYY", required=True),
+            "kind": st.column_config.SelectboxColumn("Type", options=list(KINDS), required=True),
             "sleeve": "Sleeve",
             "instrument": "Instrument",
-            "account": "Account",
-            "amount": st.column_config.NumberColumn("Amount", format=EURO),
+            "account": st.column_config.SelectboxColumn(
+                "Account", options=list(account_names), required=True
+            ),
+            "amount": st.column_config.NumberColumn("Amount", min_value=0.0, format=EURO),
             "quantity": st.column_config.NumberColumn("Quantity", format="%.6g"),
             "comment": "Comment",
             "source": "Source",
         },
     )
     ticked = edited.loc[edited["delete"], "id"]
-    if st.button(f"🗑️ Delete {len(ticked)} transaction(s)", disabled=ticked.empty):
+    c1, c2 = st.columns(2)
+    if c1.button("💾 Save changes", type="primary"):
+        rows = edited[~edited["delete"]].copy()
+        rows["account_id"] = rows["account"].map(account_names)
+        try:
+            n = db.update_transactions(rows)
+        except PortfolioDataError as exc:
+            st.error(str(exc))
+        else:
+            reset_editor("log")
+            flash(f"{n} transaction(s) updated.")
+            st.rerun()
+    if c2.button(f"🗑️ Delete {len(ticked)} transaction(s)", disabled=ticked.empty):
         n = db.delete_transactions(ticked)
         reset_editor("log")
         flash(f"{n} transaction(s) deleted.")
