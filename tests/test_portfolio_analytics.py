@@ -162,3 +162,19 @@ def test_dca_edge_cases():
     partial = _alloc({1: 500.0, 2: 500.0}, {1: 0.4, 2: 0.4})  # targets total 80%
     assert an.next_dca(partial, 100.0)["dca"].sum() == pytest.approx(100.0)
     assert list(an.fixed_dca(partial, 100.0)) == [50.0, 50.0]
+
+
+def test_allocation_donut_groups():
+    from src.ui.portfolio import page_allocation as pa
+
+    targets = {i: t for i, t in enumerate([0.3, 0.2, 0.1, 0.1, 0.1, 0.05, 0.05, 0.05, 0.04, 0.01])}
+    alloc = _alloc({i: 100.0 for i in targets}, targets)
+    groups = pa.pie_groups(alloc)
+    assert len(groups) == 8  # 7 own colours + Other
+    assert groups["label"].iloc[-1] == "Other (S7, S8, S9)"  # ties: Parameters order
+    assert groups["target"].sum() == pytest.approx(1.0)
+    assert groups["value"].sum() == pytest.approx(1000.0)
+    assert groups["color"].iloc[-1] == pa.OTHER_COLOR
+    assert list(groups["color"].iloc[:7]) == list(pa.SLICE_COLORS[:7])
+    small = pa.pie_groups(_alloc({1: 50.0, 2: 50.0}, {1: 0.6, 2: 0.4}))
+    assert list(small["label"]) == ["S1", "S2"] and pa.OTHER_COLOR not in set(small["color"])

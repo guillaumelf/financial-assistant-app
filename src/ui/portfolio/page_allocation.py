@@ -5,40 +5,86 @@ from __future__ import annotations
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from plotly.subplots import make_subplots
 
 from src.portfolio import analytics as an
 from src.ui.portfolio.common import EURO, get_db
 from src.ui.portfolio.data import Snapshot, load_snapshot, warn_missing_prices
 
-TARGET_COLOR, ACTUAL_COLOR = "#b8c4d6", "#3a6ea5"
+# Validated categorical slots in fixed order (one per sleeve, same colour in both donuts);
+# beyond 8 sleeves the smallest targets fold into a grey "Other" - never a generated hue.
+SLICE_COLORS = (
+    "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647",
+)  # fmt: skip
+OTHER_COLOR = "#b4bac3"
+
+
+def pie_groups(alloc: pd.DataFrame) -> pd.DataFrame:
+    """Slices shared by the target and actual donuts: the 8 largest targets keep their own
+    colour (slot order = the sleeves' order in Parameters, so a sleeve keeps its colour when
+    the others change), the rest fold into "Other". Columns: label, target, value, color."""
+    df = alloc.reset_index(drop=True)
+    n = len(SLICE_COLORS)
+    if len(df) > n:
+        ranked = df.assign(_pos=df.index).sort_values(["target", "value", "_pos"],
+                                                      ascending=[False, False, True])  # fmt: skip
+        keep = sorted(ranked.index[: n - 1])
+    else:
+        keep = list(df.index)
+    rest = df.drop(index=keep)
+    out = pd.DataFrame(
+        {
+            "label": df.loc[keep, "name"].to_numpy(),
+            "target": df.loc[keep, "target"].to_numpy(),
+            "value": df.loc[keep, "value"].to_numpy(),
+            "color": list(SLICE_COLORS[: len(keep)]),
+        }
+    )
+    if not rest.empty:
+        other = pd.DataFrame(
+            {"label": [f"Other ({', '.join(rest['name'])})"], "target": [rest["target"].sum()],
+             "value": [rest["value"].sum()], "color": [OTHER_COLOR]}
+        )  # fmt: skip
+        out = pd.concat([out, other], ignore_index=True)
+    return out
+
+
+def _pie(fig: go.Figure, groups: pd.DataFrame, column: str, col: int, money: bool) -> None:
+    shown = groups[groups[column] > 0]
+    hover = "%{label}: %{percent}" + (" · € %{value:,.0f}" if money else "") + "<extra></extra>"
+    fig.add_trace(
+        go.Pie(
+            labels=shown["label"],
+            values=shown[column],
+            hole=0.5,
+            sort=False,
+            direction="clockwise",
+            marker={"colors": list(shown["color"]), "line": {"color": "white", "width": 2}},
+            textinfo="percent",
+            textposition="inside",
+            insidetextorientation="horizontal",
+            hovertemplate=hover,
+            name="Target" if column == "target" else "Actual",
+        ),
+        row=1,
+        col=col,
+    )
 
 
 def _allocation(alloc: pd.DataFrame) -> None:
     st.subheader("🎯 Target vs actual allocation")
-    fig = go.Figure()
-    fig.add_bar(
-        y=alloc["name"],
-        x=alloc["target"] * 100,
-        name="Target",
-        orientation="h",
-        marker_color=TARGET_COLOR,
-        hovertemplate="%{y} target: %{x:.1f}%<extra></extra>",
-    )
-    fig.add_bar(
-        y=alloc["name"],
-        x=alloc["actual"] * 100,
-        name="Actual",
-        orientation="h",
-        marker_color=ACTUAL_COLOR,
-        hovertemplate="%{y} actual: %{x:.1f}%<extra></extra>",
-    )
+    groups = pie_groups(alloc)
+    fig = make_subplots(
+        rows=1, cols=2, specs=[[{"type": "domain"}, {"type": "domain"}]],
+        subplot_titles=("Target", f"Actual · € {alloc['value'].sum():,.0f}"),
+    )  # fmt: skip
+    _pie(fig, groups, "target", 1, money=False)
+    _pie(fig, groups, "value", 2, money=True)
     fig.update_layout(
-        barmode="group",
-        height=80 + 46 * len(alloc),
-        margin={"l": 10, "r": 10, "t": 30, "b": 10},
-        yaxis={"autorange": "reversed"},
-        xaxis={"title": "% of the portfolio", "ticksuffix": "%"},
-        legend={"orientation": "h", "y": 1.08, "x": 0},
+        height=420,
+        margin={"l": 10, "r": 10, "t": 40, "b": 10},
+        uniformtext={"minsize": 11, "mode": "hide"},  # no unreadable labels on thin slices
+        legend={"orientation": "h", "y": -0.05, "x": 0.5, "xanchor": "center"},
     )
     st.plotly_chart(fig, width="stretch")
     st.dataframe(
