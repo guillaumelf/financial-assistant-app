@@ -41,7 +41,9 @@ def render() -> None:
     left, right = st.columns(2)
     with left:
         st.subheader("By asset class")
-        by_class = pos.groupby("asset_class")["value"].sum().sort_values(ascending=False)
+        # Invested portfolio only: savings and current accounts are not an asset allocation.
+        invested_pos = pos[pos["in_portfolio"]]
+        by_class = invested_pos.groupby("asset_class")["value"].sum().sort_values(ascending=False)
         fig = go.Figure(
             go.Pie(
                 labels=by_class.index,
@@ -58,6 +60,9 @@ def render() -> None:
         )
         fig.update_layout(height=360, margin={"l": 10, "r": 10, "t": 10, "b": 10})
         st.plotly_chart(fig, width="stretch")
+        st.caption(
+            f"Invested portfolio (€ {invested:,.0f}): savings and current accounts left out."
+        )
     with right:
         st.subheader("By account")
         by_account = (
