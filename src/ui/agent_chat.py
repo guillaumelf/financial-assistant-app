@@ -382,7 +382,7 @@ def render_chat_panel(spec: ChatSpec) -> None:
                 f"🧠 {memory.summarized_upto} earlier messages condensed into a summary",
                 help=memory.summary,
             )
-        if messages and st.button("🗑️ Clear chat", width="stretch"):
+        if messages and st.button("❌ Clear chat", width="stretch"):
             messages.clear()
             st.session_state.pop(STATE_AGENT_MEMORY, None)
             st.rerun()

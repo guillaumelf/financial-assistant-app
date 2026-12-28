@@ -398,7 +398,7 @@ def _render_import(db: PortfolioDB) -> None:
                         f"imported; skipped: {report.skipped or 'none'}"
                     )
                     st.rerun()
-        if b3.button("🗑️ Delete imported transactions", disabled=not imported):
+        if b3.button("❌ Delete imported transactions", disabled=not imported):
             n = db.delete_imported()
             flash(f"{n} imported transactions deleted.")
             st.rerun()

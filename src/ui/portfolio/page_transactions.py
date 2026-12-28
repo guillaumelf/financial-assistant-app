@@ -128,7 +128,7 @@ def _render_log(db: PortfolioDB) -> None:
             "source",
         ],
         column_config={
-            "delete": st.column_config.CheckboxColumn("🗑️", width="small"),
+            "delete": st.column_config.CheckboxColumn("Delete", width="small"),
             "date": st.column_config.DateColumn("Date", format="DD/MM/YYYY", required=True),
             "kind": st.column_config.SelectboxColumn("Type", options=list(KINDS), required=True),
             "sleeve": "Sleeve",
@@ -155,7 +155,7 @@ def _render_log(db: PortfolioDB) -> None:
             reset_editor("log")
             flash(f"{n} transaction(s) updated.")
             st.rerun()
-    if c2.button(f"🗑️ Delete {len(ticked)} transaction(s)", disabled=ticked.empty):
+    if c2.button(f"❌ Delete {len(ticked)} transaction(s)", disabled=ticked.empty):
         n = db.delete_transactions(ticked)
         reset_editor("log")
         flash(f"{n} transaction(s) deleted.")

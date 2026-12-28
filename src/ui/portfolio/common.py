@@ -107,7 +107,7 @@ def row_editor(
     new_row: dict,
     add_label: str = "➕ Add a row",
 ) -> list[dict]:
-    """Rows of plain widgets (one line per record, a 🗑️ box to remove it, a button to add one).
+    """Rows of plain widgets (one line per record, a Delete box to remove it, a button to add one).
 
     Records keep their ``id`` (``None`` for new ones). Returns the rows the user kept, with
     the edited values; the caller saves them and calls :func:`reset_editor` (``name``) after.
@@ -127,10 +127,10 @@ def row_editor(
                     field, row.get(field.key), f"{version}_{field.key}_{i}", i == 0
                 )
         with cols[-1]:
+            # Plain-text label: the trash-can emoji does not render in every browser font.
             removed = st.checkbox(
-                "🗑️",
+                "Delete",
                 key=f"{version}_del_{i}",
-                help="Remove",
                 label_visibility="visible" if i == 0 else "collapsed",
             )
         if not removed:
