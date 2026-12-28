@@ -103,3 +103,30 @@ def test_eur_closes_converts_with_fx(monkeypatch):
     assert list(out["EU1"]) == [50.0, 51.0]
     assert list(out["UK1"]) == pytest.approx([12.5, 12.5])  # pence / 100 / EURGBP
     assert prices.eur_closes(()).empty
+
+
+def test_donut_slices_fold_and_stable_colors():
+    from src.ui.portfolio import page_stocks as ps
+
+    df = pd.DataFrame(
+        {"iid": range(1, 11), "ticker": [f"T{i}" for i in range(1, 11)],
+         "company": "x", "value": [float(v) for v in range(10, 0, -1)]}
+    )  # fmt: skip
+    slices = ps.donut_slices(df)
+    assert list(slices["label"]) == [f"T{i}" for i in range(1, 8)] + ["Other (3)"]
+    assert slices["value"].iloc[-1] == 3 + 2 + 1
+    assert slices["color"].iloc[-1] == ps.OTHER_COLOR
+    # Colour follows the stock, not its rank: T1 keeps slot 1 when T2 grows past it.
+    df.loc[df["ticker"] == "T2", "value"] = 50.0
+    again = ps.donut_slices(df).set_index("label")["color"]
+    assert again["T1"] == ps.SLICE_COLORS[0] and again["T2"] == ps.SLICE_COLORS[1]
+    small = ps.donut_slices(df.head(8))
+    assert len(small) == 8 and ps.OTHER_COLOR not in set(small["color"])
+
+
+def test_performance_tint():
+    from src.ui.portfolio import page_stocks as ps
+
+    assert "rgba(0, 138, 23, 0.55)" in ps._perf_style(0.8)  # capped
+    assert "rgba(236, 70, 71, 0.28)" in ps._perf_style(-0.25)
+    assert ps._perf_style(float("nan")) == ""

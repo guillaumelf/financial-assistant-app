@@ -15,6 +15,17 @@ STOCK_SLEEVE = "Stock Picking"
 # Fixed colour per series (validated categorical order: blue, orange, teal; invested in grey).
 COLORS = {"Stock picking": "#3a6ea5", "S&P 500": "#e07a2e", "MSCI World": "#2a9d8f"}
 INVESTED_COLOR = "#8a94a3"
+# Donut: validated categorical slots in fixed order, one per stock (by instrument id, so a
+# stock keeps its colour when others are bought or sold); beyond 8 stocks the 7 largest are
+# shown and the rest fold into "Other" (grey) - never a generated 9th hue.
+SLICE_COLORS = (
+    "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647",
+)  # fmt: skip
+OTHER_COLOR = "#b4bac3"
+# Performance column: diverging tint, red below 0, green above, transparent at 0 (full tint
+# from +/- 50%); the percentage stays printed, so colour is never the only cue.
+PERF_FULL = 0.50
+PERF_NEG, PERF_POS = (236, 70, 71), (0, 138, 23)
 
 
 def _table(snap: Snapshot, sleeve_id: int) -> pd.DataFrame:
@@ -27,6 +38,7 @@ def _table(snap: Snapshot, sleeve_id: int) -> pd.DataFrame:
         units, cost, value = own["units"].sum(), own["cost"].sum(), own["value"].sum()
         rows.append(
             {
+                "iid": int(iid),
                 "company": info.loc[iid, "name"],
                 "ticker": info.loc[iid, "ticker"],
                 "isin": info.loc[iid, "isin"],
@@ -48,25 +60,29 @@ def _table(snap: Snapshot, sleeve_id: int) -> pd.DataFrame:
     return df
 
 
+def _perf_style(v: float) -> str:
+    if pd.isna(v):
+        return ""
+    r, g, b = PERF_POS if v >= 0 else PERF_NEG
+    alpha = min(abs(v) / PERF_FULL, 1.0) * 0.55
+    return f"background-color: rgba({r}, {g}, {b}, {alpha:.2f})"
+
+
+TABLE_COLUMNS = [
+    "company", "ticker", "isin", "exchange", "price", "units", "avg_cost", "value", "gain",
+    "gain_pct", "weight", "accounts",
+]  # fmt: skip
+
+
 def _render_table(df: pd.DataFrame) -> None:
     st.subheader("Stocks held")
+    styled = (
+        df[TABLE_COLUMNS]
+        .style.map(_perf_style, subset=["gain_pct"])
+        .format({"gain_pct": "{:+.1%}"}, na_rep="n/a")
+    )
     st.dataframe(
-        df[
-            [
-                "company",
-                "ticker",
-                "isin",
-                "exchange",
-                "price",
-                "units",
-                "avg_cost",
-                "value",
-                "gain",
-                "gain_pct",
-                "weight",
-                "accounts",
-            ]
-        ],
+        styled,
         hide_index=True,
         width="stretch",
         column_config={
@@ -79,7 +95,7 @@ def _render_table(df: pd.DataFrame) -> None:
             "avg_cost": st.column_config.NumberColumn("Avg cost (€)", format="€ %.2f"),
             "value": st.column_config.NumberColumn("Value (€)", format=EURO),
             "gain": st.column_config.NumberColumn("Gain / loss (€)", format=EURO),
-            "gain_pct": st.column_config.NumberColumn("Performance", format="percent"),
+            "gain_pct": st.column_config.NumberColumn("Performance"),
             "weight": st.column_config.NumberColumn("Weight", format="percent"),
             "accounts": st.column_config.TextColumn("Accounts (shares)"),
         },
@@ -89,6 +105,62 @@ def _render_table(df: pd.DataFrame) -> None:
         f"{len(df)} stocks · € {total:,.2f} · unrealised € {gain:+,.2f} "
         f"({gain / (total - gain):+.1%} on the average cost) · prices: justETF, Yahoo fallback."
     )
+
+
+def donut_slices(df: pd.DataFrame) -> pd.DataFrame:
+    """Slices of the composition donut: every stock up to 8, else the 7 largest + "Other".
+    Colours follow the instrument id, not the rank. Columns: label, value, color (largest
+    first, "Other" last)."""
+    held = df[df["value"] > 0].sort_values("value", ascending=False)
+    n = len(SLICE_COLORS)
+    shown, rest = (held.iloc[: n - 1], held.iloc[n - 1 :]) if len(held) > n else (held, held[:0])
+    slot = {iid: i for i, iid in enumerate(sorted(shown["iid"]))}
+    out = pd.DataFrame(
+        {
+            "label": shown["ticker"].fillna(shown["company"]).to_numpy(),
+            "value": shown["value"].to_numpy(),
+            "color": [SLICE_COLORS[slot[i]] for i in shown["iid"]],
+        }
+    )
+    if not rest.empty:
+        other = pd.DataFrame(
+            {"label": [f"Other ({len(rest)})"], "value": [rest["value"].sum()],
+             "color": [OTHER_COLOR]}
+        )  # fmt: skip
+        out = pd.concat([out, other], ignore_index=True)
+    return out
+
+
+def _render_donut(df: pd.DataFrame) -> None:
+    st.subheader("Weight of each stock")
+    slices = donut_slices(df)
+    if slices.empty:
+        return
+    total = slices["value"].sum()
+    fig = go.Figure(
+        go.Pie(
+            labels=slices["label"],
+            values=slices["value"],
+            hole=0.55,
+            sort=False,
+            direction="clockwise",
+            marker={"colors": list(slices["color"]), "line": {"color": "white", "width": 2}},
+            textinfo="label+percent",
+            textposition="outside",
+            hovertemplate="%{label}: € %{value:,.0f} (%{percent})<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        height=380,
+        margin={"l": 20, "r": 20, "t": 20, "b": 20},
+        showlegend=True,
+        legend={"orientation": "v", "x": 1.02, "y": 0.5},
+        annotations=[
+            {"text": f"€ {total:,.0f}", "showarrow": False, "font": {"size": 18}, "x": 0.5,
+             "y": 0.5, "xref": "paper", "yref": "paper"}
+        ],
+    )  # fmt: skip
+    st.plotly_chart(fig, width="stretch")
 
 
 def _render_comparison(snap: Snapshot, sleeve_id: int) -> None:
@@ -211,5 +283,6 @@ def render() -> None:
         st.info("No stock held yet: log an *Opening* or a purchase in Transactions.")
     else:
         _render_table(table)
+        _render_donut(table)
     st.divider()
     _render_comparison(snap, sleeve_id)
