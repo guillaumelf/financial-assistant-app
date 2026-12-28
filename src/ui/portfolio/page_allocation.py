@@ -8,45 +8,23 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from src.portfolio import analytics as an
-from src.ui.portfolio.common import EURO, get_db
+from src.ui.portfolio.common import EURO, get_db, series_color
 from src.ui.portfolio.data import Snapshot, load_snapshot, warn_missing_prices
-
-# Validated categorical slots in fixed order (one per sleeve, same colour in both donuts);
-# beyond 8 sleeves the smallest targets fold into a grey "Other" - never a generated hue.
-SLICE_COLORS = (
-    "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647",
-)  # fmt: skip
-OTHER_COLOR = "#b4bac3"
 
 
 def pie_groups(alloc: pd.DataFrame) -> pd.DataFrame:
-    """Slices shared by the target and actual donuts: the 8 largest targets keep their own
-    colour (slot order = the sleeves' order in Parameters, so a sleeve keeps its colour when
-    the others change), the rest fold into "Other". Columns: label, target, value, color."""
+    """Slices shared by the target and actual donuts: every sleeve, coloured by its order in
+    Parameters (so a sleeve keeps its colour when others change). Columns: label, target,
+    value, color."""
     df = alloc.reset_index(drop=True)
-    n = len(SLICE_COLORS)
-    if len(df) > n:
-        ranked = df.assign(_pos=df.index).sort_values(["target", "value", "_pos"],
-                                                      ascending=[False, False, True])  # fmt: skip
-        keep = sorted(ranked.index[: n - 1])
-    else:
-        keep = list(df.index)
-    rest = df.drop(index=keep)
-    out = pd.DataFrame(
+    return pd.DataFrame(
         {
-            "label": df.loc[keep, "name"].to_numpy(),
-            "target": df.loc[keep, "target"].to_numpy(),
-            "value": df.loc[keep, "value"].to_numpy(),
-            "color": list(SLICE_COLORS[: len(keep)]),
+            "label": df["name"].to_numpy(),
+            "target": df["target"].to_numpy(),
+            "value": df["value"].to_numpy(),
+            "color": [series_color(i) for i in range(len(df))],
         }
     )
-    if not rest.empty:
-        other = pd.DataFrame(
-            {"label": [f"Other ({', '.join(rest['name'])})"], "target": [rest["target"].sum()],
-             "value": [rest["value"].sum()], "color": [OTHER_COLOR]}
-        )  # fmt: skip
-        out = pd.concat([out, other], ignore_index=True)
-    return out
 
 
 def _pie(fig: go.Figure, groups: pd.DataFrame, column: str, col: int, money: bool) -> None:

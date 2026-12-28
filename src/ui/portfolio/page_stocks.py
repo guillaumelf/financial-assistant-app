@@ -8,20 +8,13 @@ import streamlit as st
 
 from src.portfolio import benchmark as bm
 from src.portfolio.prices import eur_closes
-from src.ui.portfolio.common import EURO, get_db
+from src.ui.portfolio.common import EURO, get_db, series_color
 from src.ui.portfolio.data import Snapshot, load_snapshot, warn_missing_prices
 
 STOCK_SLEEVE = "Stock Picking"
 # Fixed colour per series (validated categorical order: blue, orange, teal; invested in grey).
 COLORS = {"Stock picking": "#3a6ea5", "S&P 500": "#e07a2e", "MSCI World": "#2a9d8f"}
 INVESTED_COLOR = "#8a94a3"
-# Donut: validated categorical slots in fixed order, one per stock (by instrument id, so a
-# stock keeps its colour when others are bought or sold); beyond 8 stocks the 7 largest are
-# shown and the rest fold into "Other" (grey) - never a generated 9th hue.
-SLICE_COLORS = (
-    "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647",
-)  # fmt: skip
-OTHER_COLOR = "#b4bac3"
 # Performance column: diverging tint, red below 0, green above, transparent at 0 (full tint
 # from +/- 50%); the percentage stays printed, so colour is never the only cue.
 PERF_FULL = 0.50
@@ -108,27 +101,18 @@ def _render_table(df: pd.DataFrame) -> None:
 
 
 def donut_slices(df: pd.DataFrame) -> pd.DataFrame:
-    """Slices of the composition donut: every stock up to 8, else the 7 largest + "Other".
-    Colours follow the instrument id, not the rank. Columns: label, value, color (largest
-    first, "Other" last)."""
+    """Slices of the composition donut: every stock held, largest first. Colours follow the
+    instrument id, not the rank, so a stock keeps its colour when others are bought or
+    sold. Columns: label, value, color."""
     held = df[df["value"] > 0].sort_values("value", ascending=False)
-    n = len(SLICE_COLORS)
-    shown, rest = (held.iloc[: n - 1], held.iloc[n - 1 :]) if len(held) > n else (held, held[:0])
-    slot = {iid: i for i, iid in enumerate(sorted(shown["iid"]))}
-    out = pd.DataFrame(
+    slot = {iid: i for i, iid in enumerate(sorted(held["iid"]))}
+    return pd.DataFrame(
         {
-            "label": shown["ticker"].fillna(shown["company"]).to_numpy(),
-            "value": shown["value"].to_numpy(),
-            "color": [SLICE_COLORS[slot[i]] for i in shown["iid"]],
+            "label": held["ticker"].fillna(held["company"]).to_numpy(),
+            "value": held["value"].to_numpy(),
+            "color": [series_color(slot[i]) for i in held["iid"]],
         }
     )
-    if not rest.empty:
-        other = pd.DataFrame(
-            {"label": [f"Other ({len(rest)})"], "value": [rest["value"].sum()],
-             "color": [OTHER_COLOR]}
-        )  # fmt: skip
-        out = pd.concat([out, other], ignore_index=True)
-    return out
 
 
 def _render_donut(df: pd.DataFrame) -> None:

@@ -13,6 +13,21 @@ from src.portfolio.db import DEFAULT_DB_PATH, PortfolioDB
 
 EURO = "€ %.2f"
 
+# Categorical colours for donuts (one per sleeve / stock, every slice shown, no "Other"):
+# the 8 validated default slots, then 8 darker steps of the same hues in an order that passes
+# the palette validator (adjacent pairs, and the circle closing on slot 1) for 8-16 slices
+# except 7 (default palette) and 11 (dark blue touches slot 1's blue): white gaps, the legend
+# and the table carry the difference there. Beyond 16 the list repeats; labels tell them apart.
+SERIES_COLORS = (
+    "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647",
+    "#009474", "#b8501d", "#1757ac", "#b8336b", "#a87300", "#b02a2b", "#5a3ec8", "#2f7d23",
+)  # fmt: skip
+
+
+def series_color(slot: int) -> str:
+    """Colour of the ``slot``-th series (0-based), repeating beyond the palette."""
+    return SERIES_COLORS[slot % len(SERIES_COLORS)]
+
 
 @st.cache_resource(show_spinner=False)
 def get_db() -> PortfolioDB:

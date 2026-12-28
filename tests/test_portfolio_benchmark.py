@@ -105,23 +105,22 @@ def test_eur_closes_converts_with_fx(monkeypatch):
     assert prices.eur_closes(()).empty
 
 
-def test_donut_slices_fold_and_stable_colors():
+def test_donut_slices_all_stocks_and_stable_colors():
+    from src.ui.portfolio import common
     from src.ui.portfolio import page_stocks as ps
 
     df = pd.DataFrame(
-        {"iid": range(1, 11), "ticker": [f"T{i}" for i in range(1, 11)],
-         "company": "x", "value": [float(v) for v in range(10, 0, -1)]}
+        {"iid": range(1, 13), "ticker": [f"T{i}" for i in range(1, 13)],
+         "company": "x", "value": [float(v) for v in range(12, 0, -1)]}
     )  # fmt: skip
     slices = ps.donut_slices(df)
-    assert list(slices["label"]) == [f"T{i}" for i in range(1, 8)] + ["Other (3)"]
-    assert slices["value"].iloc[-1] == 3 + 2 + 1
-    assert slices["color"].iloc[-1] == ps.OTHER_COLOR
+    assert list(slices["label"]) == [f"T{i}" for i in range(1, 13)]  # every stock shown
+    assert len(set(slices["color"])) == 12
     # Colour follows the stock, not its rank: T1 keeps slot 1 when T2 grows past it.
     df.loc[df["ticker"] == "T2", "value"] = 50.0
     again = ps.donut_slices(df).set_index("label")["color"]
-    assert again["T1"] == ps.SLICE_COLORS[0] and again["T2"] == ps.SLICE_COLORS[1]
-    small = ps.donut_slices(df.head(8))
-    assert len(small) == 8 and ps.OTHER_COLOR not in set(small["color"])
+    assert again["T1"] == common.SERIES_COLORS[0] and again["T2"] == common.SERIES_COLORS[1]
+    assert ps.donut_slices(df.assign(value=0.0)).empty
 
 
 def test_performance_tint():

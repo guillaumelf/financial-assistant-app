@@ -165,16 +165,14 @@ def test_dca_edge_cases():
 
 
 def test_allocation_donut_groups():
+    from src.ui.portfolio import common
     from src.ui.portfolio import page_allocation as pa
 
     targets = {i: t for i, t in enumerate([0.3, 0.2, 0.1, 0.1, 0.1, 0.05, 0.05, 0.05, 0.04, 0.01])}
     alloc = _alloc({i: 100.0 for i in targets}, targets)
     groups = pa.pie_groups(alloc)
-    assert len(groups) == 8  # 7 own colours + Other
-    assert groups["label"].iloc[-1] == "Other (S7, S8, S9)"  # ties: Parameters order
+    assert list(groups["label"]) == [f"S{i}" for i in range(10)]  # every sleeve, no "Other"
     assert groups["target"].sum() == pytest.approx(1.0)
-    assert groups["value"].sum() == pytest.approx(1000.0)
-    assert groups["color"].iloc[-1] == pa.OTHER_COLOR
-    assert list(groups["color"].iloc[:7]) == list(pa.SLICE_COLORS[:7])
-    small = pa.pie_groups(_alloc({1: 50.0, 2: 50.0}, {1: 0.6, 2: 0.4}))
-    assert list(small["label"]) == ["S1", "S2"] and pa.OTHER_COLOR not in set(small["color"])
+    assert len(set(groups["color"])) == 10
+    assert list(groups["color"]) == list(common.SERIES_COLORS[:10])
+    assert common.series_color(16) == common.SERIES_COLORS[0]  # repeats beyond the palette
