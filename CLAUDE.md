@@ -70,6 +70,7 @@ Maintain strict separation between data acquisition, financial calculations, vis
 │   ├── portfolio/
 │   │   ├── db.py                   # Portfolio Tracker SQLite store: sleeves, instruments, accounts, transactions
 │   │   ├── importer.py             # One-off import of the former Google Sheets (.xlsx exports)
+│   │   ├── analytics.py            # Positions (average cost), sleeve flows & XIRR, allocation, dynamic DCA
 │   │   └── prices.py               # Latest euro prices: justETF by ISIN, Yahoo fallback (FX-converted)
 │   ├── charts/
 │   │   ├── quality_plots.py        # FCF vs Net Income, Historical ROIC, Price vs Net Income
@@ -233,7 +234,12 @@ Replaces the user's Google Sheets tracker for their real investments (built phas
 - **Parameters page:** sleeves & targets, active instrument per sleeve, monthly budget (income − expenses = monthly DCA), instruments (*market* pricing = justETF euro price by ISIN, Yahoo ticker as the fallback converted with `EUR<CCY>=X`, pence lines / 100; or *manual*), an *Add an asset* form (ISIN / ticker checked), latest-price check, editable accounts (envelope PEA / CTO / AV / savings), import of the former spreadsheets.
 - **Transactions page:** log Buy / Sell / Dividend / Interest / Fee / Deposit / Withdrawal / Opening (positions held before the log; not a cash flow), amounts in euros (positive, the type gives the direction), filterable log editable in place (date, type, account, amount, quantity, comment; each row validated) with deletion, manual valuations (SCPI, euro fund, savings accounts).
 - **Import:** the old transaction log becomes sleeve-level cash flows (labels mapped by `legacy_labels`; quantities not imported, one label often covered several successive instruments); the stock picking dashboard becomes Stock Picking instruments + opening positions in a "to assign" account.
-- **Planned:** performance, target vs actual allocation, rebalancing & next dynamic DCA, financial wealth, stock picking vs S&P 500 / MSCI World, backtest fixed vs dynamic DCA with wealth projections.
+- **Pages** (a horizontal radio, so only the open page fetches prices): Performance, Allocation & DCA, Wealth, Transactions, Parameters.
+- **Positions** (`analytics.py`): instrument-level transactions — Opening / Buy add units and cost, Sell removes units and the matching share of the cost (average cost), a Fee with a quantity removes units; market value = units x today's euro price, manual lines = latest valuation + purchases − sales logged after it.
+- **Performance:** per sleeve, money in (Buy, Deposit) and out (Sell, Dividend, Withdrawal; an arbitrage is a sale in one sleeve and a purchase in another; Opening is not a flow, Fee / Interest change the value only), gain = value + out − in, gain / money in, money-weighted annual return (XIRR, bisection); sold sleeves stay listed as "sold". Portfolio KPIs (value, net invested, gain, XIRR) over the in-portfolio sleeves (internal arbitrages cancel out); positions table with average cost, price source and date.
+- **Allocation & DCA:** target vs actual weights (sleeves at 0% with nothing held are left out), then the month's DCA (budget amount, editable) with the spreadsheet's dynamic rule — shortfall_i = max(0, target_i x V − value_i); total shortfall < DCA → fill every shortfall + spread the rest by target weight (normalised if targets total < 100%), else pro rata to the shortfalls — next to the fixed split, the weight after, the active instrument to buy, its price, ≈ units and where it is held; sleeves without an active instrument (Enhanced Brown, Stock Picking) are split by hand.
+- **Wealth:** financial wealth, invested portfolio vs savings & current accounts, donut by asset class (fixed colour per class), table by account / envelope, detail by class x sleeve x account.
+- **Planned:** stock picking vs S&P 500 / MSCI World, backtest fixed vs dynamic DCA with wealth projections.
 
 ---
 

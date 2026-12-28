@@ -9,7 +9,13 @@ import logging
 
 import streamlit as st
 
-from src.ui.portfolio import page_parameters, page_transactions
+from src.ui.portfolio import (
+    page_allocation,
+    page_parameters,
+    page_performance,
+    page_transactions,
+    page_wealth,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -17,12 +23,20 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 def main() -> None:
     st.set_page_config(page_title="Portfolio Tracker", page_icon="💼", layout="wide")
     st.title("💼 Portfolio Tracker")
-    st.caption("Personal investments · local database (never leaves this computer) · Yahoo Finance")
-    tab_params, tab_tx = st.tabs(["⚙️ Parameters", "📖 Transactions"])
-    with tab_params:
-        page_parameters.render()
-    with tab_tx:
-        page_transactions.render()
+    st.caption(
+        "Personal investments · local database (never leaves this computer) · "
+        "prices: justETF, Yahoo Finance"
+    )
+    pages = {
+        "📊 Performance": page_performance.render,
+        "⚖️ Allocation & DCA": page_allocation.render,
+        "🏛️ Wealth": page_wealth.render,
+        "📖 Transactions": page_transactions.render,
+        "⚙️ Parameters": page_parameters.render,
+    }
+    # A radio (not st.tabs) so only the open page runs: prices are fetched once per page view.
+    choice = st.radio("Page", list(pages), horizontal=True, label_visibility="collapsed")
+    pages[choice]()
 
 
 if __name__ == "__main__":

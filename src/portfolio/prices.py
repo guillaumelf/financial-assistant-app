@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 
@@ -19,6 +20,7 @@ from src.data.yf_client import TICKER_ERRORS, download_closes, fetch_info, fetch
 
 SOURCE_JUSTETF = "justETF"
 SOURCE_YAHOO = "Yahoo"
+MAX_WORKERS = 5
 # Yahoo quotes some lines in a currency sub-unit (case matters: "GBp" = pence).
 SUBUNITS = {
     "GBp": ("GBP", 100.0),
@@ -88,18 +90,22 @@ def price_table(
     justetf: Callable[[str], EurQuote | None] = fetch_eur_quote,
     yahoo: Callable[[str], Price | None] = yahoo_eur_price,
 ) -> pd.DataFrame:
-    """One row per market-priced instrument: id, price (EUR), date, source (NaN if unpriced)."""
-    rows = []
-    for r in instruments[instruments["pricing"] == "market"].itertuples(index=False):
+    """One row per market-priced instrument: id, price (EUR), date, source (NaN if unpriced).
+
+    Fetched over a small thread pool (``MAX_WORKERS``), like the Yahoo batch loaders."""
+    market = instruments[instruments["pricing"] == "market"]
+
+    def one(r: tuple) -> dict:
         isin = None if pd.isna(r.isin) else r.isin
         ticker = None if pd.isna(r.ticker) else r.ticker
         p = latest_price(isin, ticker, justetf, yahoo)
-        rows.append(
-            {
-                "id": int(r.id),
-                "price": p.value if p else float("nan"),
-                "price_date": p.day if p else None,
-                "source": p.source if p else None,
-            }
-        )
+        return {
+            "id": int(r.id),
+            "price": p.value if p else float("nan"),
+            "price_date": p.day if p else None,
+            "source": p.source if p else None,
+        }
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        rows = list(pool.map(one, market.itertuples(index=False)))
     return pd.DataFrame(rows, columns=["id", "price", "price_date", "source"])
