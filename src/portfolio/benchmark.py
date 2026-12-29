@@ -96,6 +96,83 @@ def sleeve_path(
     return value
 
 
+def align_flows(flows: pd.Series, index: pd.DatetimeIndex) -> pd.Series:
+    """Flows moved to the first day of ``index`` on or after their date (the last day for
+    later ones), summed per day and reindexed on ``index``."""
+    if flows.empty or index.empty:
+        return pd.Series(0.0, index=index)
+    pos = np.minimum(index.searchsorted(flows.index), len(index) - 1)
+    moved = pd.Series(flows.to_numpy(), index=index[pos]).groupby(level=0).sum()
+    return moved.reindex(index, fill_value=0.0)
+
+
+def twr_index(values: pd.Series, flows: pd.Series, base: float = 100.0) -> pd.Series:
+    """Time-weighted value of 100 invested: each day's growth is (value - money added that
+    day) / previous value, so deposits and withdrawals do not count as performance (a sale or
+    a dividend paid out is a negative flow). Starts at ``base`` on the first day with a value;
+    days with nothing held before them count as no change."""
+    values = values.dropna().sort_index()
+    start = values[values > 1e-9]
+    if start.empty:
+        return pd.Series(dtype=float)
+    values = values[values.index >= start.index[0]]
+    flow = align_flows(flows[flows.index >= values.index[0]], values.index)
+    prev = values.shift(1)
+    growth = ((values - flow) / prev).where(prev > 1e-9, 1.0)
+    growth.iloc[0] = 1.0
+    return base * growth.cumprod()
+
+
+def drawdown(index: pd.Series) -> pd.Series:
+    """Fall from the running peak (0 at a peak, -0.2 = 20% below it)."""
+    return index / index.cummax() - 1.0
+
+
+def stock_contributions(
+    transactions: pd.DataFrame, sleeve_id: int, positions: pd.DataFrame
+) -> pd.DataFrame:
+    """Gain of each stock of the sleeve since its first trade: value today + sales +
+    dividends - purchases (euros), stocks sold included. Sorted by gain, best first."""
+    tx = transactions[
+        (transactions["sleeve_id"].astype(int) == sleeve_id) & transactions["instrument_id"].notna()
+    ]
+    cols = ["instrument_id", "bought", "sold", "dividends", "value", "gain", "held"]
+    if tx.empty:
+        return pd.DataFrame(columns=cols)
+    amount = tx["amount"].astype(float)
+    iid = tx["instrument_id"].astype(int)
+    by_kind = {
+        k: amount[tx["kind"] == k].groupby(iid[tx["kind"] == k]).sum()
+        for k in ("Buy", "Sell", "Dividend")
+    }
+    pos = positions[positions["sleeve_id"].astype(float) == sleeve_id]
+    value = pos.groupby(pos["instrument_id"].astype(int))["value"].sum(min_count=1)
+    units = pos.groupby(pos["instrument_id"].astype(int))["units"].sum()
+    out = pd.DataFrame(index=sorted(iid.unique()))
+    out["bought"] = by_kind["Buy"].reindex(out.index, fill_value=0.0)
+    out["sold"] = by_kind["Sell"].reindex(out.index, fill_value=0.0)
+    out["dividends"] = by_kind["Dividend"].reindex(out.index, fill_value=0.0)
+    out["value"] = value.reindex(out.index).fillna(0.0)
+    out["gain"] = out["value"] + out["sold"] + out["dividends"] - out["bought"]
+    out["held"] = units.reindex(out.index).fillna(0.0) > 1e-9
+    out = out.rename_axis("instrument_id").reset_index()
+    return out[cols].sort_values("gain", ascending=False, ignore_index=True)
+
+
+def sleeve_trades(transactions: pd.DataFrame, sleeve_id: int) -> pd.DataFrame:
+    """Stock-level purchases and sales of the sleeve (date, kind, instrument_id, amount,
+    account_id), oldest first."""
+    tx = transactions[
+        (transactions["sleeve_id"].astype(int) == sleeve_id)
+        & transactions["instrument_id"].notna()
+        & transactions["kind"].isin(["Buy", "Sell"])
+    ]
+    out = tx[["date", "kind", "instrument_id", "amount", "account_id"]].copy()
+    out["date"] = pd.to_datetime(out["date"])
+    out["instrument_id"] = out["instrument_id"].astype(int)
+    return out.sort_values("date", kind="stable", ignore_index=True)
+
+
 def summary(flows: pd.Series, final_value: float, today: pd.Timestamp) -> dict[str, float]:
     """Money in / out, gain and money-weighted annual return of a path with these flows."""
     money_in = float(flows[flows > 0].sum())
