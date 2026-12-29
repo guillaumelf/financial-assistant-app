@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.analytics import brown as b
+from src.data.yf_client import download_closes
 from src.portfolio import dca_backtest as bt
 from src.portfolio.prices import eur_closes
 from src.ui.portfolio.common import EURO, get_db
@@ -27,7 +28,11 @@ LABELS = {"dynamic": "Dynamic DCA", "fixed": "Fixed DCA"}
 @st.cache_data(ttl=12 * 3600, show_spinner=False)
 def _brown_equity(zone: str, cost_rate: float) -> pd.Series:
     cfg = dataclasses.replace(b.load_brown_config(zone), tax_rate=0.0, cost_rate=cost_rate)
-    return b.run_brown(cfg, b.load_brown_inputs(cfg)).equity()
+    equity = b.run_brown(cfg, b.load_brown_inputs(cfg)).equity()
+    if cfg.currency != "EUR":  # e.g. the United States zone, in dollars
+        fx = f"EUR{cfg.currency}=X"
+        equity = bt.to_eur(equity, download_closes((fx,), "max")[fx])
+    return equity
 
 
 @st.cache_data(ttl=12 * 3600, show_spinner=False)

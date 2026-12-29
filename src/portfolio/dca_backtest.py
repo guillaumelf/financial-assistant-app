@@ -92,6 +92,15 @@ def to_month_end(series: pd.Series | pd.DataFrame) -> pd.Series | pd.DataFrame:
     return out
 
 
+def to_eur(levels: pd.Series, eur_per_unit: pd.Series) -> pd.Series:
+    """Levels in a foreign currency -> euros, with ``EUR<CCY>=X`` closes (units of the
+    currency per euro), forward-filled onto the levels' dates; dates before the first rate
+    are dropped."""
+    known = eur_per_unit.dropna()
+    rate = known.reindex(known.index.union(levels.index)).ffill().reindex(levels.index)
+    return (levels / rate).dropna()
+
+
 def sleeve_returns(
     cfg: BacktestConfig, eur_closes: pd.DataFrame, brown: Mapping[str, pd.Series]
 ) -> pd.DataFrame:

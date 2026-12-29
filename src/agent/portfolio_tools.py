@@ -354,9 +354,14 @@ class PortfolioToolbox:
                 | (instruments["ticker"].fillna("").str.upper() == key)
             ]
             if not hit.empty:
-                return self._known(hit.iloc[0], sleeve_name, sleeves)
+                return self._known(self._pick(hit, key, sleeve_name, sleeves), sleeve_name, sleeves)
         if ref:
-            names = {r.name: r for r in instruments.itertuples(index=False)}
+            pool = instruments
+            if sleeve_name:  # the same name stem may exist in two sleeves (e.g. "Euro fund")
+                sid = _match(sleeve_name, sleeves, "sleeve")
+                in_sleeve = instruments[instruments["sleeve_id"] == sid]
+                pool = in_sleeve if not in_sleeve.empty else instruments
+            names = {r.name: r for r in pool.itertuples(index=False)}
             try:
                 found = _match(ref, names, "instrument")
                 return self._known(pd.Series(found._asdict()), sleeve_name, sleeves)
@@ -385,6 +390,18 @@ class PortfolioToolbox:
             }
         )
         return -len(new), new[-1]["name"], sid, self._sleeve_name(sid), "new instrument"
+
+    def _pick(self, hit: pd.DataFrame, key: str, sleeve_name: str, sleeves: dict) -> pd.Series:
+        """One instrument among those sharing an ISIN / ticker (the same fund can be held
+        for two sleeves, e.g. gold for the Gold and the Enhanced Brown sleeves)."""
+        if len(hit) == 1:
+            return hit.iloc[0]
+        if sleeve_name:
+            sub = hit[hit["sleeve_id"] == _match(sleeve_name, sleeves, "sleeve")]
+            if len(sub) == 1:
+                return sub.iloc[0]
+        choices = ", ".join(f"{r.name} ({r.sleeve})" for r in hit.itertuples(index=False))
+        raise ProposalError(f"{key} is held for several sleeves: {choices}. Give the sleeve.")
 
     def _sleeve_name(self, sleeve_id: int) -> str:
         return str(self.db.sleeves().set_index("id").loc[sleeve_id, "name"])

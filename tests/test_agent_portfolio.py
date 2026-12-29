@@ -219,3 +219,20 @@ def test_overview_positions_and_performance(db):
     assert perf["Gold"]["gain_eur"] == -50.0 and perf["Gold"]["status"] == "held"
     assert "31.4%" in portfolio_tool_prompt(figures=True)
     assert "Share my figures" in portfolio_tool_prompt(figures=False)
+
+
+def test_shared_isin_needs_the_sleeve(box):
+    # The defaults hold the gold ETC twice: Gold sleeve (GOLD.PA) and Enhanced Brown (GLDA.DE).
+    gold = _buy(instrument="FR0013416716", amount_eur=500.0, quantity=3.0)
+    result = _call(box, "propose_transactions", transactions=[gold])
+    assert result["status"] != "awaiting_user_approval"
+    assert "several sleeves" in json.dumps(result)
+    for sleeve, name in [("Gold", "Amundi Physical Gold"), ("Enhanced Brown", "(Brown)")]:
+        result = _call(box, "propose_transactions", transactions=[{**gold, "sleeve": sleeve}])
+        assert result["status"] == "awaiting_user_approval"
+        assert name in box.proposal.rows[0].instrument
+    # A name shared by two sleeves ("Euro fund") resolves within the given sleeve.
+    fund = _buy(instrument="Euro fund", amount_eur=100.0, quantity=None, sleeve="Enhanced Brown")
+    result = _call(box, "propose_transactions", transactions=[fund])
+    assert result["status"] == "awaiting_user_approval"
+    assert box.proposal.rows[0].instrument == "Euro fund (Brown)"
