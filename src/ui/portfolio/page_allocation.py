@@ -14,7 +14,6 @@ from plotly.subplots import make_subplots
 from src.analytics import brown as b
 from src.portfolio import analytics as an
 from src.portfolio import brown_sleeve as bs
-from src.portfolio.dca_backtest import load_backtest_config
 from src.ui.portfolio.common import EURO, get_db, series_color
 from src.ui.portfolio.data import Snapshot, load_snapshot, warn_missing_prices
 
@@ -99,12 +98,13 @@ def _where_held(snap: Snapshot, instrument_id: int) -> str:
     return ", ".join(sorted(pos["account"].unique())) if not pos.empty else "not held yet"
 
 
-@st.cache_data(ttl=12 * 3600, show_spinner=False)
-def _brown_today(zone: str, cost_rate: float) -> tuple[dict[str, float], dict[str, str], str]:
-    """Today's winner weights (asset key -> weight), asset labels and quadrant of a zone
-    (French tax 0: the sleeve lives on a life-insurance contract)."""
-    cfg = dataclasses.replace(b.load_brown_config(zone), tax_rate=0.0, cost_rate=cost_rate)
-    res = b.run_brown(cfg, b.load_brown_inputs(cfg))
+@st.cache_data(ttl=3600, show_spinner=False)
+def _brown_today(zone: str) -> tuple[dict[str, float], dict[str, str], str]:
+    """Today's winner weights (asset key -> weight), asset labels and quadrant of a zone,
+    computed exactly as the Enhanced Brown tab does by default (same config: flat tax,
+    trading costs, winner criterion), so both apps recommend the same allocation."""
+    cfg = b.load_brown_config(zone)
+    res = b.run_brown(cfg, b.load_brown_inputs(cfg), objective=cfg.objective)
     reco = res.recommendation()
     by_label = dict(zip(reco["asset"], reco["weight_pct"] / 100.0, strict=True))
     weights = {k: float(by_label[cfg.labels[k]]) for k in cfg.asset_keys}
@@ -136,9 +136,7 @@ def _brown_detail(snap: Snapshot, plan: pd.DataFrame) -> BrownDetail | None:
         return None
     try:
         with st.spinner(f"Computing today's Enhanced Brown allocation ({cfg.zone})…"):
-            weights, labels, quadrant = _brown_today(
-                cfg.zone, load_backtest_config().brown_cost_rate
-            )
+            weights, labels, quadrant = _brown_today(cfg.zone)
     except Exception as exc:
         logger.warning("Enhanced Brown allocation unavailable: %s", exc)
         st.warning(f"Today's Enhanced Brown allocation is unavailable ({exc}).")
@@ -215,8 +213,8 @@ def _render_brown_detail(detail: BrownDetail) -> None:
         f"{r.label} {r.target:.0%}" for r in detail.plan.itertuples(index=False) if r.target > 0
     )
     st.caption(
-        f"Today's {detail.zone} allocation ({detail.quadrant}, winner of the Enhanced Brown "
-        f"tab with tax 0 on the life-insurance contract): {weights}. The sleeve's DCA goes "
+        f"Today's {detail.zone} allocation ({detail.quadrant}, the recommendation of the "
+        f"Enhanced Brown tab with its default settings): {weights}. The sleeve's DCA goes "
         "first to the lines below their weight; a line at 0% (to avoid this month) gets "
         "nothing and is not sold."
     )

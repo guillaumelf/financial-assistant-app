@@ -34,7 +34,7 @@
     {"name": "Savings account", "isin": null, "ticker": "SAVINGS", "sleeve": "Savings accounts", "pricing": "manual"}
   ],
   "brown_sleeve": {
-    "_comment": "Enhanced Brown sleeve: the zone of the Enhanced Brown engine it follows (today's winner allocation, French tax 0 on a life-insurance contract, cost 'backtest.brown_cost_rate') and, per Brown asset of that zone, the sleeve instrument holding it (ISIN or ticker, matched among the sleeve's instruments). The month's DCA for the sleeve is split between them with the dynamic rule (below-weight instruments first). Assets with no instrument here are left out and the other weights renormalised.",
+    "_comment": "Enhanced Brown sleeve: the zone of the Enhanced Brown engine it follows (today's recommendation, computed exactly as the Enhanced Brown tab does by default: tax, costs and ranking of config/brown_portfolio.json, so both apps agree) and, per Brown asset of that zone, the sleeve instrument holding it (ISIN or ticker, matched among the sleeve's instruments). The month's DCA for the sleeve is split between them with the dynamic rule (below-weight instruments first). Assets with no instrument here are left out and the other weights renormalised.",
     "sleeve": "Enhanced Brown Portfolio",
     "zone": "United States",
     "assets": {
@@ -47,8 +47,7 @@
     }
   },
   "backtest": {
-    "_comment": "Backtest fixed vs dynamic DCA (Backtest & Projections page): one proxy per backtested sleeve, monthly euro returns. 'ticker' = Yahoo ticker converted to euros, 'rate' = constant annual return, 'brown_zone' = winner of the Enhanced Brown engine for that zone (French tax 0: life-insurance contract, cost 'brown_cost_rate' per trade). 'start' = first month the sleeve receives money (targets re-normalised before). Sleeves not listed (Stock Picking, Short Term Bonds, savings) are left out and the other targets re-normalised.",
-    "brown_cost_rate": 0.001,
+    "_comment": "Backtest fixed vs dynamic DCA (Backtest & Projections page): one proxy per backtested sleeve, monthly euro returns. 'ticker' = Yahoo ticker converted to euros, 'rate' = constant annual return, 'brown_zone' = the winner the Enhanced Brown tab recommends for that zone with its defaults (config/brown_portfolio.json: tax, costs, criterion), converted to euros. 'start' = first month the sleeve receives money (targets re-normalised before). Sleeves not listed (Stock Picking, Short Term Bonds, savings) are left out and the other targets re-normalised.",
     "projection_paths": 2000,
     "sleeves": {
       "FTSE Global All Cap": {"ticker": "VT", "label": "Vanguard Total World Stock (VT), in euros"},

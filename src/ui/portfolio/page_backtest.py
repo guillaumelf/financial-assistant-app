@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 
 import pandas as pd
@@ -26,9 +25,11 @@ LABELS = {"dynamic": "Dynamic DCA", "fixed": "Fixed DCA"}
 
 
 @st.cache_data(ttl=12 * 3600, show_spinner=False)
-def _brown_equity(zone: str, cost_rate: float) -> pd.Series:
-    cfg = dataclasses.replace(b.load_brown_config(zone), tax_rate=0.0, cost_rate=cost_rate)
-    equity = b.run_brown(cfg, b.load_brown_inputs(cfg)).equity()
+def _brown_equity(zone: str) -> pd.Series:
+    """The winner recommended by the Enhanced Brown tab's defaults (same config: tax, costs,
+    criterion), in euros."""
+    cfg = b.load_brown_config(zone)
+    equity = b.run_brown(cfg, b.load_brown_inputs(cfg), objective=cfg.objective).equity()
     if cfg.currency != "EUR":  # e.g. the United States zone, in dollars
         fx = f"EUR{cfg.currency}=X"
         equity = bt.to_eur(equity, download_closes((fx,), "max")[fx])
@@ -39,7 +40,7 @@ def _brown_equity(zone: str, cost_rate: float) -> pd.Series:
 def _returns() -> pd.DataFrame:
     cfg = bt.load_backtest_config()
     zones = {p.brown_zone for p in cfg.proxies if p.brown_zone}
-    brown = {z: _brown_equity(z, cfg.brown_cost_rate) for z in zones}
+    brown = {z: _brown_equity(z) for z in zones}
     return bt.sleeve_returns(cfg, eur_closes(cfg.tickers, "max"), brown)
 
 

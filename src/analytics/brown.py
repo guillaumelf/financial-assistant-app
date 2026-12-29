@@ -146,6 +146,15 @@ class Objective(StrEnum):
         return ["calmar", "cagr_pct"] if self is Objective.CALMAR else ["cagr_pct", "calmar"]
 
 
+def _objective(value: object) -> Objective:
+    try:
+        return Objective(str(value).lower())
+    except ValueError:
+        raise BrownConfigError(
+            f"objective must be one of {', '.join(o.value for o in Objective)}, got {value!r}"
+        ) from None
+
+
 class Weighting(StrEnum):
     FIXED = "fixed"
     DYNAMIC = "dynamic"
@@ -249,6 +258,7 @@ class BrownConfig:
     # Backtest series per asset key (+ BENCHMARK_COL): a ticker or a composite spec.
     series: dict[str, SeriesSpec] = field(default_factory=dict)
     gold: GoldRules = field(default_factory=GoldRules)
+    objective: Objective = Objective.CALMAR  # default winner criterion (UI can change)
 
     @property
     def asset_keys(self) -> list[str]:
@@ -367,6 +377,7 @@ def parse_brown_config(raw: Mapping, zone: str | None = None) -> BrownConfig:
         inflation_label=str(inflation.get("label", "Inflation")),
         series=series,
         gold=gold,
+        objective=_objective(raw.get("objective", "calmar")),
     )
     validate_config(cfg)
     return cfg

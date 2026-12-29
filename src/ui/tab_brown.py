@@ -285,9 +285,10 @@ def render() -> None:
         round(cfg.tax_rate * 100, 1),
         step=0.1,
         format="%.1f%%",
-        help="Accumulating ETFs: nothing is taxed until a sale. Applied to the capital "
-        "gains realised when rebalancing (net of carried-forward losses); values are shown "
-        "as if everything were sold, after tax.",
+        help="Default 0%: a life-insurance contract (switches are not taxed). On a CTO, "
+        "use 31.4%: applied to the capital gains realised when rebalancing (net of "
+        "carried-forward losses; accumulating ETFs, nothing taxed before a sale), values "
+        "shown as if everything were sold, after tax.",
     )
     cost_pct = c2.slider(
         "Trading costs (% of each traded amount)",
@@ -296,13 +297,14 @@ def render() -> None:
         round(cfg.cost_rate * 100, 2),
         step=0.05,
         format="%.2f%%",
-        help="All-in cost on a CTO: brokerage fee, currency conversion (US ETFs) and bid-ask "
-        "spread.",
+        help="All-in cost of each trade: default 0.1% on a life-insurance contract "
+        "(spread); about 0.5% on a CTO (brokerage fee, currency conversion, spread). The "
+        "Portfolio Tracker uses the defaults.",
     )
     objective = c3.radio(
         "Pick the winner by",
         list(b.Objective),
-        index=0,
+        index=list(b.Objective).index(cfg.objective),
         format_func=lambda o: o.label,
         help="Calmar rewards return per unit of worst loss (smoother ride). CAGR only looks at "
         "the final return, whatever the drawdowns on the way.",

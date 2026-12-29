@@ -757,3 +757,15 @@ def test_run_brown_reports_every_gold_rule(market):
     assert len(best) == N_GOLD and best["rank"].iloc[0] == 1
     assert set(best["gold_rule"]) == {s.gold_label for s in res.specs}
     assert isinstance(res.gold_trend_up(), bool)
+
+
+def test_shared_defaults_life_insurance_and_objective():
+    # Defaults shared by the Enhanced Brown tab and the Portfolio Tracker (life insurance).
+    for cfg in SHIPPED.values():
+        assert (cfg.tax_rate, cfg.cost_rate, cfg.objective) == (0.0, 0.001, b.Objective.CAGR)
+    raw = copy.deepcopy(RAW)
+    raw.pop("objective")
+    assert b.parse_brown_config(raw, ZONES[0]).objective is b.Objective.CALMAR
+    raw["objective"] = "sharpe"
+    with pytest.raises(b.BrownConfigError, match="objective"):
+        b.parse_brown_config(raw, ZONES[0])
