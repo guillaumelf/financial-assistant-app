@@ -26,6 +26,8 @@ Stock universes: **Personal Watchlist** (editable, saved in `config/user_watchli
 cd financial-assistant-app
 uv sync                         # creates .venv from uv.lock (app + MCP server + dev tools)
 uv run streamlit run app.py     # then open http://localhost:8501
+uv run streamlit run portfolio_app.py   # Portfolio Tracker (personal, local database in data/;
+                                        # euro prices from justETF by ISIN, Yahoo as fallback)
 ```
 
 The first load of a universe fetches Yahoo Finance data (~15 s for the watchlist, ~25 s for the S&P 100); results are cached for 1 hour. Use **🔄 Refresh market data** in the sidebar to clear the cache.

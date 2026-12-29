@@ -1,0 +1,83 @@
+{
+  "_comment": "Market-priced instruments: euro price from justETF by ISIN, Yahoo ticker as the fallback. Default sleeves and instruments of the Portfolio Tracker (portfolio_app.py), written to the local database on first launch and editable in the app afterwards. No personal data here (the repository is public): accounts, amounts, holdings and the budget live only in the git-ignored local database. A sleeve carries the target weight; its instruments (old and new lines) count towards it, new purchases go to its active instrument. Target weights may never exceed 100% in total.",
+  "sleeves": [
+    {"name": "FTSE Global All Cap", "target": 0.50, "risk": "Offensive", "role": "Core", "asset_class": "Equities", "active": "VGLA.DE"},
+    {"name": "Enhanced Brown Portfolio", "target": 0.20, "risk": "Defensive", "role": "Satellite", "asset_class": "Multi-asset", "active": null},
+    {"name": "Stock Picking", "target": 0.05, "risk": "Offensive", "role": "Satellite", "asset_class": "Equities", "active": null},
+    {"name": "Cash (Euro fund)", "target": 0.05, "risk": "Defensive", "role": "Core", "asset_class": "Cash", "active": "EURO-FUND"},
+    {"name": "SCPI", "target": 0.05, "risk": "Defensive", "role": "Core", "asset_class": "Real estate", "active": "SCPI"},
+    {"name": "Gold", "target": 0.05, "risk": "Defensive", "role": "Satellite", "asset_class": "Gold", "active": "GOLD.PA"},
+    {"name": "Momentum", "target": 0.05, "risk": "Offensive", "role": "Satellite", "asset_class": "Equities", "active": "IS3R.DE"},
+    {"name": "Bitcoin", "target": 0.04, "risk": "Offensive", "role": "Satellite", "asset_class": "Bitcoin", "active": null},
+    {"name": "$MSTR", "target": 0.01, "risk": "Offensive", "role": "Satellite", "asset_class": "Bitcoin", "active": "MSTR"},
+    {"name": "Short Term Bonds", "target": 0.0, "risk": "Defensive", "role": "Core", "asset_class": "Bonds", "active": null},
+    {"name": "Savings accounts", "target": 0.0, "risk": "Defensive", "role": "Core", "asset_class": "Cash", "active": null, "in_portfolio": false}
+  ],
+  "instruments": [
+    {"name": "Vanguard FTSE Global All Cap", "isin": "IE000VAHT5T0", "ticker": "VGLA.DE", "sleeve": "FTSE Global All Cap"},
+    {"name": "iShares Core MSCI World", "isin": "IE00B4L5Y983", "ticker": "EUNL.DE", "sleeve": "FTSE Global All Cap"},
+    {"name": "iShares Core MSCI EM IMI", "isin": "IE00BKM4GZ66", "ticker": "IS3N.DE", "sleeve": "FTSE Global All Cap"},
+    {"name": "iShares MSCI World Small Cap", "isin": "IE00BF4RFH31", "ticker": "IUSN.DE", "sleeve": "FTSE Global All Cap"},
+    {"name": "Amundi Nasdaq-100 Daily (2x) Leveraged", "isin": "FR0010342592", "ticker": "LQQ.PA", "sleeve": "Enhanced Brown Portfolio"},
+    {"name": "Amundi S&P 500 Swap", "isin": "LU1681048804", "ticker": "500.PA", "sleeve": "Enhanced Brown Portfolio"},
+    {"name": "Amundi Physical Gold (Brown)", "isin": "FR0013416716", "ticker": "GLDA.DE", "sleeve": "Enhanced Brown Portfolio"},
+    {"name": "iShares $ Treasury Bond 7-10y", "isin": "IE00B3VWN518", "ticker": "SXRM.DE", "sleeve": "Enhanced Brown Portfolio"},
+    {"name": "Amundi S&P World Energy Screened", "isin": "IE000J0LN0R5", "ticker": "NRGW.PA", "sleeve": "Enhanced Brown Portfolio"},
+    {"name": "Euro fund (Brown)", "isin": null, "ticker": "EURO-FUND-BROWN", "sleeve": "Enhanced Brown Portfolio", "pricing": "manual"},
+    {"name": "Euro fund", "isin": null, "ticker": "EURO-FUND", "sleeve": "Cash (Euro fund)", "pricing": "manual"},
+    {"name": "SCPI", "isin": null, "ticker": "SCPI", "sleeve": "SCPI", "pricing": "manual"},
+    {"name": "Amundi Physical Gold", "isin": "FR0013416716", "ticker": "GOLD.PA", "sleeve": "Gold"},
+    {"name": "iShares MSCI World Momentum Factor", "isin": "IE00BP3QZ825", "ticker": "IS3R.DE", "sleeve": "Momentum"},
+    {"name": "Bitcoin ETP", "isin": "XS2940466316", "ticker": null, "sleeve": "Bitcoin"},
+    {"name": "Strategy (MicroStrategy)", "isin": "US5949724083", "ticker": "MSTR", "sleeve": "$MSTR"},
+    {"name": "Short term bonds", "isin": "LU1190417599", "ticker": null, "sleeve": "Short Term Bonds"},
+    {"name": "Savings account", "isin": null, "ticker": "SAVINGS", "sleeve": "Savings accounts", "pricing": "manual"}
+  ],
+  "brown_sleeve": {
+    "_comment": "Enhanced Brown sleeve: the zone of the Enhanced Brown engine it follows (today's recommendation, computed exactly as the Enhanced Brown tab does by default: tax, costs and ranking of config/brown_portfolio.json, so both apps agree) and, per Brown asset of that zone, the sleeve instrument holding it (ISIN or ticker, matched among the sleeve's instruments). The month's DCA for the sleeve is split between them with the dynamic rule (below-weight instruments first). Assets with no instrument here are left out and the other weights renormalised.",
+    "sleeve": "Enhanced Brown Portfolio",
+    "zone": "United States",
+    "assets": {
+      "NDX2X": "FR0010342592",
+      "SPX": "LU1681048804",
+      "GOLD": "FR0013416716",
+      "LONG_BONDS": "IE00B3VWN518",
+      "ENERGY": "IE000J0LN0R5",
+      "CASH": "EURO-FUND-BROWN"
+    }
+  },
+  "backtest": {
+    "_comment": "Backtest fixed vs dynamic DCA (Backtest & Projections page): one proxy per backtested sleeve, monthly euro returns. 'ticker' = Yahoo ticker converted to euros, 'rate' = constant annual return, 'brown_zone' = the winner the Enhanced Brown tab recommends for that zone with its defaults (config/brown_portfolio.json: tax, costs, criterion), converted to euros. 'start' = first month the sleeve receives money (targets re-normalised before). Sleeves not listed (Stock Picking, Short Term Bonds, savings) are left out and the other targets re-normalised.",
+    "projection_paths": 2000,
+    "sleeves": {
+      "FTSE Global All Cap": {"ticker": "VT", "label": "Vanguard Total World Stock (VT), in euros"},
+      "Enhanced Brown Portfolio": {"brown_zone": "United States", "label": "Enhanced Brown United States winner in euros, no tax"},
+      "Cash (Euro fund)": {"rate": 0.03, "label": "3% a year"},
+      "SCPI": {"rate": 0.06, "label": "6% a year"},
+      "Gold": {"ticker": "4GLD.DE", "label": "Xetra-Gold (4GLD), euros"},
+      "Momentum": {"ticker": "XDEM.DE", "label": "Xtrackers MSCI World Momentum (XDEM), euros"},
+      "Bitcoin": {"ticker": "BTC-EUR", "start": "2023-01-01", "label": "Bitcoin in euros, from 2023"},
+      "$MSTR": {"ticker": "MSTR", "start": "2023-01-01", "label": "Strategy (MSTR) in euros, from 2023"}
+    }
+  },
+  "legacy_labels": {
+    "_comment": "Import of the former spreadsheet: label (or label|envelope) -> sleeve.",
+    "MSCI World": "FTSE Global All Cap",
+    "MSCI Emerging Markets IMI": "FTSE Global All Cap",
+    "MSCI World Small Cap": "FTSE Global All Cap",
+    "Bitcoin ETP": "Bitcoin",
+    "$MSTR": "$MSTR",
+    "Momentum": "Momentum",
+    "Physical Gold": "Gold",
+    "SCPI": "SCPI",
+    "Stock Picking": "Stock Picking",
+    "Short Term Bonds|AV": "Cash (Euro fund)",
+    "Short Term Bonds": "Short Term Bonds",
+    "Cash": "Savings accounts"
+  },
+  "budget": [
+    {"label": "Disposable income", "kind": "Income"},
+    {"label": "Current expenses", "kind": "Expense"},
+    {"label": "Leisure / travel", "kind": "Expense"}
+  ]
+}
