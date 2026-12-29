@@ -762,8 +762,10 @@ def test_run_brown_reports_every_gold_rule(market):
 def test_shared_defaults_life_insurance_and_objective():
     # Defaults shared by the Enhanced Brown tab and the Portfolio Tracker (life insurance).
     for cfg in SHIPPED.values():
-        assert (cfg.tax_rate, cfg.cost_rate, cfg.objective) == (0.0, 0.001, b.Objective.CAGR)
+        assert (cfg.tax_rate, cfg.cost_rate, cfg.objective) == (0.0, 0.001, b.Objective.CALMAR)
     raw = copy.deepcopy(RAW)
+    raw["objective"] = "cagr"
+    assert b.parse_brown_config(raw, ZONES[0]).objective is b.Objective.CAGR
     raw.pop("objective")
     assert b.parse_brown_config(raw, ZONES[0]).objective is b.Objective.CALMAR
     raw["objective"] = "sharpe"
