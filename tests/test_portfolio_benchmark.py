@@ -129,3 +129,59 @@ def test_performance_tint():
     assert "rgba(0, 138, 23, 0.55)" in ps._perf_style(0.8)  # capped
     assert "rgba(236, 70, 71, 0.28)" in ps._perf_style(-0.25)
     assert ps._perf_style(float("nan")) == ""
+
+
+def test_twr_ignores_deposits_and_matches_the_price_move():
+    closes = pd.Series([10.0, 11.0, 12.1, 11.0], index=DAYS)
+    flows = pd.Series([100.0, 220.0], index=pd.to_datetime(["2026-01-05", "2026-01-07"]))
+    path = bm.shadow_path(flows, closes)
+    idx = bm.twr_index(path["value"], flows)
+    # Buying more on day 3 is not performance: the index follows the price (+10%, +10%, -9%).
+    assert idx.round(6).tolist() == [100.0, 110.0, 121.0, 110.0]
+
+
+def test_twr_counts_sales_and_dividends_out_and_skips_empty_days():
+    values = pd.Series([0.0, 100.0, 50.0, 55.0], index=DAYS)
+    flows = pd.Series([100.0, -60.0], index=pd.to_datetime(["2026-01-06", "2026-01-07"]))
+    idx = bm.twr_index(values, flows)
+    # Day 3: 50 left + 60 taken out = 110 for 100 held -> +10%; day 4 +10%.
+    assert idx.index[0] == DAYS[1]
+    assert idx.round(6).tolist() == [100.0, 110.0, 121.0]
+    assert bm.twr_index(pd.Series([0.0, 0.0], index=DAYS[:2]), flows).empty
+
+
+def test_drawdown_from_running_peak():
+    dd = bm.drawdown(pd.Series([100.0, 120.0, 90.0, 130.0]))
+    assert dd.round(6).tolist() == [0.0, 0.0, -0.25, 0.0]
+
+
+def test_stock_contributions_include_sold_stocks():
+    tx = _tx(
+        [
+            (date(2026, 1, 5), 1, 10, "Buy", 100.0, 1.0),
+            (date(2026, 1, 6), 1, 10, "Dividend", 2.0, None),
+            (date(2026, 1, 5), 1, 11, "Buy", 50.0, 1.0),
+            (date(2026, 1, 7), 1, 11, "Sell", 40.0, 1.0),
+            (date(2026, 1, 7), 2, 12, "Buy", 999.0, 1.0),  # other sleeve
+        ]
+    )
+    positions = pd.DataFrame(
+        {"sleeve_id": [1], "instrument_id": [10], "units": [1.0], "value": [130.0]}
+    )
+    out = bm.stock_contributions(tx, 1, positions).set_index("instrument_id")
+    assert out.loc[10, "gain"] == pytest.approx(32.0) and bool(out.loc[10, "held"])
+    assert out.loc[11, "gain"] == pytest.approx(-10.0) and not out.loc[11, "held"]
+    assert list(out.index) == [10, 11]  # best first, other sleeve left out
+
+
+def test_sleeve_trades_only_stock_level_buys_and_sells():
+    tx = _tx(
+        [
+            (date(2026, 1, 7), 1, 10, "Sell", 40.0, 1.0),
+            (date(2026, 1, 5), 1, 10, "Buy", 100.0, 1.0),
+            (date(2026, 1, 6), 1, 10, "Dividend", 2.0, None),
+            (date(2026, 1, 6), 1, None, "Buy", 500.0, None),
+        ]
+    )
+    out = bm.sleeve_trades(tx, 1)
+    assert out["kind"].tolist() == ["Buy", "Sell"]
