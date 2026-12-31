@@ -1,5 +1,6 @@
 """Allocation & next DCA: target vs actual weights, the month's dynamic DCA by sleeve (bar
-chart + table), with the Enhanced Brown sleeve split between its ETFs."""
+chart + table), with the Enhanced Brown sleeve split between its ETFs and its next
+rebalancing (arbitrages between those ETFs)."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from plotly.subplots import make_subplots
 from src.analytics import brown as b
 from src.portfolio import analytics as an
 from src.portfolio import brown_sleeve as bs
-from src.ui.portfolio.common import EURO, get_db, series_color
+from src.ui.portfolio.common import EURO, PERF_NEG, PERF_POS, get_db, series_color
 from src.ui.portfolio.data import Snapshot, load_snapshot, warn_missing_prices
 
 logger = logging.getLogger(__name__)
@@ -98,17 +99,29 @@ def _where_held(snap: Snapshot, instrument_id: int) -> str:
     return ", ".join(sorted(pos["account"].unique())) if not pos.empty else "not held yet"
 
 
+@dataclasses.dataclass(frozen=True)
+class BrownToday:
+    """Today's Enhanced Brown recommendation for a zone (what the sleeve follows)."""
+
+    weights: dict[str, float]  # asset key -> weight
+    labels: dict[str, str]
+    quadrant: str
+    next_trade: b.NextTrade
+    cost_rate: float
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
-def _brown_today(zone: str) -> tuple[dict[str, float], dict[str, str], str]:
-    """Today's winner weights (asset key -> weight), asset labels and quadrant of a zone,
-    computed exactly as the Enhanced Brown tab does by default (same config: flat tax,
-    trading costs, winner criterion), so both apps recommend the same allocation."""
+def _brown_today(zone: str) -> BrownToday:
+    """Today's winner weights, quadrant and next rebalancing of a zone, computed exactly as
+    the Enhanced Brown tab does by default (same config: flat tax, trading costs, winner
+    criterion), so both apps recommend the same allocation."""
     cfg = b.load_brown_config(zone)
     res = b.run_brown(cfg, b.load_brown_inputs(cfg), objective=cfg.objective)
     reco = res.recommendation()
     by_label = dict(zip(reco["asset"], reco["weight_pct"] / 100.0, strict=True))
     weights = {k: float(by_label[cfg.labels[k]]) for k in cfg.asset_keys}
-    return weights, dict(cfg.labels), str(res.inputs.daily_regime["quadrant"])
+    quadrant = str(res.inputs.daily_regime["quadrant"])
+    return BrownToday(weights, dict(cfg.labels), quadrant, res.next_trade(), cfg.cost_rate)
 
 
 @dataclasses.dataclass
@@ -118,6 +131,8 @@ class BrownDetail:
     quadrant: str
     plan: pd.DataFrame  # brown_sleeve.brown_dca + price, units, held_in
     missing: list[str]
+    next_trade: b.NextTrade | None = None
+    cost_rate: float = 0.0
 
 
 def _brown_detail(snap: Snapshot, plan: pd.DataFrame) -> BrownDetail | None:
@@ -136,11 +151,12 @@ def _brown_detail(snap: Snapshot, plan: pd.DataFrame) -> BrownDetail | None:
         return None
     try:
         with st.spinner(f"Computing today's Enhanced Brown allocation ({cfg.zone})…"):
-            weights, labels, quadrant = _brown_today(cfg.zone)
+            today = _brown_today(cfg.zone)
     except Exception as exc:
         logger.warning("Enhanced Brown allocation unavailable: %s", exc)
         st.warning(f"Today's Enhanced Brown allocation is unavailable ({exc}).")
         return None
+    weights, labels = today.weights, today.labels
     detail = bs.brown_dca(
         snap.positions, snap.instruments, sid, weights, mapping, float(row["dca"].iloc[0]), labels
     )
@@ -152,7 +168,9 @@ def _brown_detail(snap: Snapshot, plan: pd.DataFrame) -> BrownDetail | None:
     ]
     detail["held_in"] = [_where_held(snap, int(i)) for i in detail["id"]]
     missing = [labels.get(a, a) for a in bs.missing_assets(weights, mapping)]
-    return BrownDetail(sid, cfg.zone, quadrant, detail, missing)
+    return BrownDetail(
+        sid, cfg.zone, today.quadrant, detail, missing, today.next_trade, today.cost_rate
+    )
 
 
 def dca_bars(plan: pd.DataFrame, detail: BrownDetail | None) -> pd.DataFrame:
@@ -247,6 +265,130 @@ def _render_brown_detail(detail: BrownDetail) -> None:
     )
 
 
+def next_trade_text(trade: b.NextTrade, today: pd.Timestamp) -> str:
+    """When the sleeve's next rebalancing is due, in words."""
+    if trade.date is None:
+        return f"no trade due yet ({trade.rule.label.lower()}: {trade.reason})"
+    day = pd.Timestamp(trade.date).normalize()
+    days = (day - pd.Timestamp(today).normalize()).days
+    when = (
+        "**today**, at the close"
+        if days <= 0
+        else f"on **{day:%A %d %B %Y}** at the close (in {days} days)"
+    )
+    extra = "" if trade.reason == trade.rule.label else f", {trade.reason}"
+    return f"{when} — {trade.rule.label.lower()}{extra}"
+
+
+def _trade_bars(trades: pd.DataFrame) -> go.Figure:
+    """Diverging bars: one per line, sales (red) to the left, purchases (green) to the right."""
+    shown = trades.sort_values("trade", ignore_index=True)  # plotly: first at the bottom
+    colors = [f"rgb{PERF_POS if t >= 0 else PERF_NEG}" for t in shown["trade"]]
+    reach = float(shown["trade"].abs().max()) or 1.0
+    fig = go.Figure(
+        go.Bar(
+            x=shown["trade"],
+            y=shown["name"],
+            orientation="h",
+            marker={"color": colors, "cornerradius": 4},
+            text=[f"{'+' if t >= 0 else '−'}€ {abs(t):,.0f}" for t in shown["trade"]],
+            textposition="outside",
+            cliponaxis=False,
+            customdata=shown["label"],
+            hovertemplate="%{y} (%{customdata})<br>%{text}<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        height=60 + 34 * len(shown),
+        margin={"l": 10, "r": 10, "t": 10, "b": 10},
+        bargap=0.35,
+        xaxis={
+            "range": [-reach * 1.35, reach * 1.35],
+            "showgrid": True,
+            "gridcolor": "rgba(128,128,128,0.15)",
+            "tickprefix": "€ ",
+            "zeroline": True,
+            "zerolinecolor": "rgba(128,128,128,0.6)",
+        },
+        yaxis={"automargin": True},
+        showlegend=False,
+    )
+    return fig
+
+
+def rebalancing_table(detail: BrownDetail, with_dca: bool) -> pd.DataFrame:
+    """The sleeve's arbitrages at today's prices, with an action and ≈ units per line (lines
+    neither held nor targeted are left out)."""
+    trades = bs.rebalancing_trades(detail.plan, with_dca=with_dca)
+    trades = trades[(trades["start"] > 0.005) | (trades["target"] > 0)].reset_index(drop=True)
+    trades["action"] = [
+        "Buy" if t >= 1.0 else "Sell" if t <= -1.0 else "—" for t in trades["trade"]
+    ]
+    trades["units"] = [
+        abs(t) / p if pd.notna(p) and p and abs(t) >= 1.0 else None
+        for t, p in zip(trades["trade"], trades["price"], strict=True)
+    ]
+    return trades
+
+
+def _render_brown_rebalancing(detail: BrownDetail) -> None:
+    st.markdown("**🔁 Enhanced Brown Portfolio — next rebalancing**")
+    if detail.next_trade is not None:
+        st.markdown(
+            "Next trade of the winning strategy: "
+            + next_trade_text(detail.next_trade, pd.Timestamp.today())
+            + "."
+        )
+    with_dca = st.toggle(
+        "Count this month's DCA first",
+        value=True,
+        key="pf_brown_rebalance_dca",
+        help="On: the trades start from the values after this month's Brown DCA, so the new "
+        "money fills part of the gaps and fewer sales are needed.",
+    )
+    trades = rebalancing_table(detail, with_dca)
+    if trades.empty or trades["trade"].abs().max() < 1.0:
+        st.success("The sleeve is already at today's target weights: nothing to trade.")
+        return
+    sold = float(-trades["trade"].clip(upper=0.0).sum())
+    st.caption(
+        "If you rebalanced at today's prices: sell the lines above their weight and use the "
+        f"proceeds (€ {sold:,.0f}) to buy the lines below it, inside the same contract "
+        "(an arbitrage: no tax). Record the sales gross and add every fee to the purchases. "
+        "Amounts move with prices: recompute them on the trade date."
+    )
+    st.plotly_chart(_trade_bars(trades), width="stretch", config={"displayModeBar": False})
+    shown = ["label", "name", "target", "actual", "start", "target_value", "action", "trade"]
+    st.dataframe(
+        trades[[*shown, "price", "units", "held_in"]],
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "label": "Brown asset",
+            "name": "Line",
+            "target": st.column_config.NumberColumn("Weight today", format="percent"),
+            "actual": st.column_config.NumberColumn("Actual", format="percent"),
+            "start": st.column_config.NumberColumn(
+                "Value", format=EURO, help="After this month's DCA when the toggle is on"
+            ),
+            "target_value": st.column_config.NumberColumn("Target value", format=EURO),
+            "action": "Action",
+            "trade": st.column_config.NumberColumn(
+                "Amount", format=EURO, help="Positive: buy · negative: sell"
+            ),
+            "price": st.column_config.NumberColumn("Price", format="€ %.2f"),
+            "units": st.column_config.NumberColumn("≈ Units", format="%.3f"),
+            "held_in": "Held in",
+        },
+    )
+    if detail.cost_rate > 0:
+        cost = detail.cost_rate * float(trades["trade"].abs().sum())
+        st.caption(
+            f"≈ € {cost:,.0f} of trading costs at the Enhanced Brown tab's rate "
+            f"({detail.cost_rate:.1%} of each amount traded)."
+        )
+
+
 def _dca(snap: Snapshot, alloc: pd.DataFrame, monthly: float) -> None:
     st.subheader("⚖️ Next DCA")
     amount = st.number_input(
@@ -332,6 +474,7 @@ def _dca(snap: Snapshot, alloc: pd.DataFrame, monthly: float) -> None:
     )
     if detail is not None:
         _render_brown_detail(detail)
+        _render_brown_rebalancing(detail)
     manual = plan[(plan["active"] == SPLIT_BY_HAND) & (plan["dca"] > 0)]
     if not manual.empty:
         st.info(

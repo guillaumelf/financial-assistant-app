@@ -151,3 +151,54 @@ def test_to_eur_uses_the_last_known_rate():
     assert eur.tolist() == pytest.approx([100.0, 100.0])
     early = pd.Series([50.0], index=pd.to_datetime(["2023-12-29"]))
     assert to_eur(early, fx).empty  # before the first rate: dropped
+
+
+def _plan(target, value, dca) -> pd.DataFrame:
+    return pd.DataFrame(
+        {"id": range(len(target)), "target": target, "value": value, "dca": dca},
+    )
+
+
+def test_rebalancing_trades_bring_every_line_to_its_target_and_net_to_zero():
+    plan = _plan([0.5, 0.3, 0.2, 0.0], [600.0, 100.0, 0.0, 300.0], [0.0, 150.0, 50.0, 0.0])
+    out = bs.rebalancing_trades(plan, with_dca=True).set_index("id")
+    assert out["start"].tolist() == [600.0, 250.0, 50.0, 300.0]
+    assert out["target_value"].tolist() == pytest.approx([600.0, 360.0, 240.0, 0.0])
+    assert out["trade"].tolist() == pytest.approx([0.0, 110.0, 190.0, -300.0])  # gold sold
+    assert out["trade"].sum() == pytest.approx(0.0)  # the sales fund the purchases
+    without = bs.rebalancing_trades(plan, with_dca=False).set_index("id")
+    assert without["target_value"].tolist() == pytest.approx([500.0, 300.0, 200.0, 0.0])
+    assert without["trade"].tolist() == pytest.approx([-100.0, 200.0, 200.0, -300.0])
+
+
+def test_rebalancing_trades_without_targets_or_value_trade_nothing():
+    no_target = bs.rebalancing_trades(_plan([0.0, 0.0], [100.0, 50.0], [0.0, 0.0]))
+    assert (no_target["trade"] == 0).all()
+    empty = bs.rebalancing_trades(_plan([0.6, 0.4], [0.0, 0.0], [0.0, 0.0]))
+    assert (empty["trade"] == 0).all()
+
+
+def test_rebalancing_table_actions_and_units():
+    from src.ui.portfolio.page_allocation import BrownDetail, rebalancing_table
+
+    plan = _plan([0.75, 0.25, 0.0], [500.0, 300.0, 200.0], [0.0, 0.0, 0.0])
+    plan["price"] = [10.0, None, 50.0]  # the euro fund has no market price
+    detail = BrownDetail(BROWN, "United States", "Inflationary Boom", plan, [])
+    table = rebalancing_table(detail, with_dca=False).set_index("id")
+    assert table["action"].tolist() == ["Buy", "Sell", "Sell"]
+    assert table.loc[0, "units"] == pytest.approx(25.0)  # € 250 / € 10
+    assert pd.isna(table.loc[1, "units"]) and table.loc[2, "units"] == pytest.approx(4.0)
+
+
+def test_next_trade_text():
+    from src.analytics import brown as b
+    from src.ui.portfolio.page_allocation import next_trade_text
+
+    today = pd.Timestamp("2026-12-31")
+    quarterly = b.NextTrade(b.Rebalance.QUARTERLY, pd.Timestamp("2026-12-31"), "Every 3 months")
+    assert next_trade_text(quarterly, today).startswith("**today**")
+    later = b.NextTrade(b.Rebalance.QUARTERLY, pd.Timestamp("2027-03-31"), "Every 3 months")
+    assert "Wednesday 31 March 2027" in next_trade_text(later, today)
+    assert "in 90 days" in next_trade_text(later, today)
+    waiting = b.NextTrade(b.Rebalance.ON_CHANGE, None, "the quadrant is still Inflationary Boom")
+    assert next_trade_text(waiting, today).startswith("no trade due yet")

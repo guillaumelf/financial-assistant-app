@@ -12,6 +12,8 @@ import streamlit as st
 from src.portfolio.db import DEFAULT_DB_PATH, PortfolioDB
 
 EURO = "€ %.2f"
+# Diverging pair for gains / purchases (green) vs losses / sales (red), as RGB.
+PERF_NEG, PERF_POS = (236, 70, 71), (0, 138, 23)
 
 # Categorical colours for donuts (one per sleeve / stock, every slice shown, no "Other"):
 # the 8 validated default slots, then 8 darker steps of the same hues in an order that passes

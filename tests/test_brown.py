@@ -771,3 +771,46 @@ def test_shared_defaults_life_insurance_and_objective():
     raw["objective"] = "sharpe"
     with pytest.raises(b.BrownConfigError, match="objective"):
         b.parse_brown_config(raw, ZONES[0])
+
+
+@pytest.mark.parametrize(
+    ("day", "months", "expected"),
+    [
+        ("2026-12-31", b.CALENDAR_MONTHS[b.Rebalance.QUARTERLY], "2026-12-31"),  # today
+        ("2027-01-01", b.CALENDAR_MONTHS[b.Rebalance.QUARTERLY], "2027-03-31"),
+        ("2026-05-15", None, "2026-05-29"),  # 31 May 2026 is a Sunday: last business day
+        ("2026-05-30", None, "2026-06-30"),  # after May's last business day: next month
+        ("2027-01-10", b.CALENDAR_MONTHS[b.Rebalance.YEARLY], "2027-12-31"),
+    ],
+)
+def test_month_end_on_or_after(day, months, expected):
+    assert b.month_end_on_or_after(pd.Timestamp(day), months) == pd.Timestamp(expected)
+
+
+def _winner(market, rule: b.Rebalance, daily_quadrant: Quadrant | None = None) -> b.BrownResult:
+    inputs = market
+    if daily_quadrant is not None:
+        daily = market.daily_regime.copy()
+        daily["quadrant"] = daily_quadrant
+        inputs = dataclasses.replace(market, daily_regime=daily)
+    return b.run_brown(
+        CFG, inputs, [b.StrategySpec((1.0, 0.5, 0.3, 1.0), rule, priority=(0.7,) * 4)]
+    )
+
+
+def test_next_trade_of_calendar_rules(market):
+    # The synthetic market's today is 30 June 2017, a quarter-end (Friday).
+    quarterly = _winner(market, b.Rebalance.QUARTERLY).next_trade()
+    assert quarterly.date == pd.Timestamp("2017-06-30") and quarterly.rule.label == quarterly.reason
+    assert _winner(market, b.Rebalance.YEARLY).next_trade().date == pd.Timestamp("2017-12-29")
+
+
+def test_next_trade_of_conditional_rules_waits_for_its_trigger(market):
+    for rule in (b.Rebalance.ON_CHANGE, b.Rebalance.TARGET_MOVE_5):
+        calm = _winner(market, rule).next_trade()  # same quadrant as the last month-end
+        assert calm.date is None
+        moved = _winner(market, rule, Quadrant.DISINFLATIONARY_BOOM).next_trade()
+        assert moved.date == pd.Timestamp("2017-06-30")
+    assert "0%" in _winner(market, b.Rebalance.TARGET_MOVE_5).next_trade().reason
+    changed = _winner(market, b.Rebalance.ON_CHANGE, Quadrant.DISINFLATIONARY_BOOM).next_trade()
+    assert "Inflationary Bust → Disinflationary Boom" in changed.reason

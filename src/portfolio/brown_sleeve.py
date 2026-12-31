@@ -115,6 +115,23 @@ def brown_dca(
     return plan[order].sort_values(["target", "value"], ascending=False, ignore_index=True)
 
 
+def rebalancing_trades(plan: pd.DataFrame, with_dca: bool = True) -> pd.DataFrame:
+    """Arbitrages bringing every line of the sleeve to its target weight (``plan`` =
+    :func:`brown_dca` output). ``with_dca``: start from the values after this month's DCA (the
+    new money already fills part of the gaps). Adds ``start`` (value before the trade),
+    ``target_value`` and ``trade`` (euros: > 0 buy, < 0 sell; the trades add up to zero, so
+    the sales fund the purchases). Nothing to trade when no line has a target."""
+    out = plan.copy()
+    out["start"] = out["value"] + (out["dca"] if with_dca else 0.0)
+    total = float(out["start"].sum())
+    if float(out["target"].sum()) <= 0 or total <= 0:
+        out["target_value"], out["trade"] = out["start"], 0.0
+        return out
+    out["target_value"] = out["target"] / float(out["target"].sum()) * total
+    out["trade"] = out["target_value"] - out["start"]
+    return out
+
+
 def missing_assets(weights: Mapping[str, float], mapping: Mapping[str, int]) -> list[str]:
     """Assets the strategy holds today (weight > 0) with no instrument in the sleeve."""
     return [a for a, w in weights.items() if w > 0 and a not in mapping]

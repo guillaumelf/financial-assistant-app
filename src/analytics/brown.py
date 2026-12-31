@@ -765,6 +765,36 @@ def target_move_mask(targets: np.ndarray, threshold: float) -> np.ndarray:
     return mask
 
 
+CALENDAR_MONTHS = {
+    Rebalance.MONTHLY: frozenset(range(1, 13)),
+    Rebalance.QUARTERLY: frozenset({3, 6, 9, 12}),
+    Rebalance.YEARLY: frozenset({12}),
+}
+
+
+def month_end_on_or_after(day: pd.Timestamp, months: frozenset[int] | None = None) -> pd.Timestamp:
+    """Last business day of the first month (among ``months``, default any) whose last
+    business day is on or after ``day``: the month-end close where a trade happens."""
+    day = pd.Timestamp(day).normalize()
+    first = pd.Timestamp(year=day.year, month=day.month, day=1)
+    for k in range(13):
+        start = first + pd.DateOffset(months=k)
+        end = start + pd.offsets.BMonthEnd(0)
+        if (months is None or start.month in months) and end >= day:
+            return end
+    raise ValueError("no month-end found within a year")  # unreachable with a non-empty set
+
+
+@dataclass(frozen=True)
+class NextTrade:
+    """The winner's next rebalancing: ``date`` (a month-end close) or ``None`` while its
+    trigger (quadrant change / target move) is not met; ``reason`` says why."""
+
+    rule: Rebalance
+    date: pd.Timestamp | None
+    reason: str
+
+
 def trade_mask(rule: Rebalance, dates: pd.DatetimeIndex, q_idx: np.ndarray, targets: np.ndarray):
     """``(S, T)`` trading dates of strategies sharing ``rule`` (targets ``(S, T, A)``)."""
     if rule.threshold is not None:
@@ -1080,17 +1110,52 @@ class BrownResult:
         share = self.winner_spec().priority_share(qi, [daily[X_COL]], [daily[Y_COL]])
         return float(share[0])
 
-    def recommendation(self) -> pd.DataFrame:
-        """Today's allocation: winner targets for the latest *daily* quadrant & coordinates."""
+    def _today_targets(self) -> np.ndarray:
+        """Winner target weights (``cfg.asset_keys`` order) for today's daily regime."""
         daily = self.inputs.daily_regime
         qi = np.array([QUADRANTS.index(Quadrant(daily["quadrant"]))])
-        w = self.winner_spec().targets(
+        return self.winner_spec().targets(
             self.cfg,
             qi,
             np.array([daily[X_COL]]),
             np.array([daily[Y_COL]]),
             np.array([self.gold_trend_up()]),
         )[0]
+
+    def next_trade(self) -> NextTrade:
+        """When the winner trades next, from today's daily regime: calendar rules at their next
+        month-end close (today if today is one); quadrant-change / target-move rules at the
+        coming month-end close only once their trigger is met today."""
+        rule = self.winner_spec().rebalance
+        today = pd.Timestamp(self.inputs.daily_regime["date"])
+        if rule in CALENDAR_MONTHS:
+            return NextTrade(rule, month_end_on_or_after(today, CALENDAR_MONTHS[rule]), rule.label)
+        if rule.threshold is not None:
+            history = self.allocation_history().to_numpy(float)
+            mask = target_move_mask(history[None], rule.threshold)[0]
+            last = history[np.flatnonzero(mask)[-1]]
+            drift = float(np.abs(self._today_targets() - last).max())
+            moved = (
+                f"targets have moved {drift:.0%} since the last trade "
+                f"(trigger {rule.threshold:.0%})"
+            )
+            if drift >= rule.threshold - 1e-9:
+                return NextTrade(rule, month_end_on_or_after(today), moved)
+            return NextTrade(rule, None, moved)
+        quadrants = self.inputs.regimes["quadrant"]
+        last_close = Quadrant(quadrants.iloc[-2] if len(quadrants) > 1 else quadrants.iloc[-1])
+        now = Quadrant(self.inputs.daily_regime["quadrant"])
+        if now != last_close:
+            return NextTrade(
+                rule,
+                month_end_on_or_after(today),
+                f"the quadrant changed ({last_close.value} → {now.value})",
+            )
+        return NextTrade(rule, None, f"the quadrant is still {now.value}")
+
+    def recommendation(self) -> pd.DataFrame:
+        """Today's allocation: winner targets for the latest *daily* quadrant & coordinates."""
+        w = self._today_targets()
         rows = [
             {"asset": self.cfg.labels[k], "ticker": self.cfg.assets[k], "weight_pct": w[i] * 100}
             for i, k in enumerate(self.cfg.asset_keys)

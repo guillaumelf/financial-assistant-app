@@ -9,7 +9,7 @@ from plotly.subplots import make_subplots
 
 from src.portfolio import benchmark as bm
 from src.portfolio.prices import eur_closes
-from src.ui.portfolio.common import EURO, get_db, series_color
+from src.ui.portfolio.common import EURO, PERF_NEG, PERF_POS, get_db, series_color
 from src.ui.portfolio.data import Snapshot, load_snapshot, warn_missing_prices
 
 STOCK_SLEEVE = "Stock Picking"
@@ -21,7 +21,6 @@ VIEW_VALUE, VIEW_PERF = "Value (€)", "Performance (growth of 100)"
 # Performance column: diverging tint, red below 0, green above, transparent at 0 (full tint
 # from +/- 50%); the percentage stays printed, so colour is never the only cue.
 PERF_FULL = 0.50
-PERF_NEG, PERF_POS = (236, 70, 71), (0, 138, 23)
 
 
 def _table(snap: Snapshot, sleeve_id: int) -> pd.DataFrame:
